@@ -1,3 +1,20 @@
+# Go2 always uses motor-side PD with software proportional torque limiting (joint_torque_limits).
+
+# Absolute total torque request limits in N*m from the Go2 URDF effort values.
+joint_torque_limits:
+  hip: 23.7
+  thigh: 23.7
+  calf: 45.43
+
+# Software hard-limit clipping for RLBase published joint position targets (q_des, rad),
+# matching deploy/robots/go2/go2.xml (front vs rear thigh limits differ).
+# Optional overrides: hip, front_thigh, rear_thigh, calf, lower, upper, joints;
+# any key may also be overridden per FSM state under FSM.<State>.joint_position_limits.
+joint_position_limits:
+  enabled: true
+  margin: 0.05
+  warn_interval_s: 1.0
+
 FSM:
   _: # enabled fsms
     Passive:
@@ -24,6 +41,7 @@ FSM:
   Passive:
     transitions:
       FixStand: LT + A.on_pressed
+      Velocity_Left: start + left
     mode: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
     kd: [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
   FixStand:
@@ -34,9 +52,10 @@ FSM:
       Velocity_Down: start + down
       Velocity_Left: start + left
       Velocity_Right: start + right
-    kp: [60, 80, 80, 60, 80, 80, 60, 80, 80, 60, 80, 80]
-    kd: [5, 4, 4, 5, 4, 4, 5, 4, 4, 5, 4, 4]
-    ts: [0, 1, 2]
+    kp: [100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100]
+    kd: [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5]
+    # Measured start, preparation pose, then stand. Motor order is FR, FL, RR, RL.
+    ts: [0.0, 0.60, 1.30]
     qs: [
       [],
       [0.0, 1.36, -2.65, 0.0, 1.36, -2.65, 0.0, 1.36, -2.65, 0.0, 1.36, -2.65],
@@ -47,12 +66,11 @@ FSM:
       Passive: LT + B.on_pressed
       FixStand: LT + A.on_pressed
     auto_transition: Passive
-    kp: [60, 80, 80, 60, 80, 80, 60, 80, 80, 60, 80, 80]
-    kd: [5, 4, 4, 5, 4, 4, 5, 4, 4, 5, 4, 4]
-    ts: [0, 1, 2]
+    kp: [100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100]
+    kd: [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5]
+    ts: [0.0, 1.94]
     qs: [
       [],
-      [0., 0.8, -1.5, 0., 0.8, -1.5, 0., 0.8, -1.5, 0., 0.8, -1.5],
       [0.0, 1.36, -2.65, 0.0, 1.36, -2.65, 0.0, 1.36, -2.65, 0.0, 1.36, -2.65],
     ]
   Velocity_Up:
@@ -71,7 +89,19 @@ FSM:
       Velocity_Up: start + up
       Velocity_Left: start + left
       Velocity_Right: start + right
-    policy_dir: ../../../logs/go2/go2_rl_lab/inherit/2026-10-23_05-50-53_v0.2.5_almost_forward_elevation_fullview10pct_finetune
+    policy_dir: ../../../logs/go2/go2_rl_lab/skill_moe/2026-11-25_20-09-51_v0.3.post7_skill4_mixed_stairs_climb_trench_fast_finetune_gpu4
+    logging:
+      enabled: true
+      dt: 0.02
+    logging_options:
+      obs: false
+      obs_terms: false
+      action_raw: false
+      action_q_des: false
+      lowcmd: false
+      robot_state: true
+      commands: true
+      inference_outputs: true
   Velocity_Left:
     transitions:
       Passive: LT + B.on_pressed
@@ -79,7 +109,16 @@ FSM:
       Velocity_Up: start + up
       Velocity_Down: start + down
       Velocity_Right: start + right
-    policy_dir: ../../../logs/go2/go2_rl_lab/inherit/2026-10-23_05-50-53_v0.2.5_almost_forward_fullview10pct_finetune
+    policy_dir: null
+    logging: false
+    # Optional large-tilt height-map masking (disabled by default until a getup
+    # policy trained with missing=1 is deployed).
+    height_map_tilt_mask:
+      enabled: false
+      roll_deg: 55.0
+      tilt_deg: 65.0
+      recover_tilt_deg: 25.0
+      recover_hold_s: 0.5
   Velocity_Right:
     transitions:
       Passive: LT + B.on_pressed
@@ -87,9 +126,21 @@ FSM:
       Velocity_Up: start + up
       Velocity_Down: start + down
       Velocity_Left: start + left
-    policy_dir: ../../../logs/go2/go2_rl_lab/go2_mixed_moe_cts_v1.3.2resume_82.5k_0.6929
+    # policy_dir: ../../../logs/go2/go2_rl_lab/go2_mixed_moe_cts_v1.3.2resume_82.5k_0.6929
+    policy_dir: ../../../logs/go2/go2_rl_lab/skill_moe/2026-11-19_10-29-20_skill3_latest_mixed_climb_stairs_finetune_gpu2
+    # policy_dir: ../../../logs/go2/go2_rl_lab/skill_moe/2026-11-19_11-42-09_skill3_expand_stones_distillation_gpu3
+    onnx_tensorrt: true
+    onnx_warmup: true
+    boost1_button: RB
+    boost2_button: RT
 
     ### Some optional parameters for specified RLBase FSM state ###
+    # ONNX Runtime providers: TensorRT -> CUDA -> CPU; defaults to CPU
+    # onnx_tensorrt: true  # Cache engines in <policy_dir>/exported/trt_cache
+    # onnx_cuda: true      # Defaults to onnx_tensorrt; can enable CUDA alone
+    # onnx_cuda_device: 0
+    # onnx_warmup: true    # Run twice at startup before accepting policy switches
+
     # Smooth longitudinal velocity commands and limit acceleration/deceleration
     velocity_command_damping:
       enabled: false

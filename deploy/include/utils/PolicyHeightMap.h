@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <stdexcept>
@@ -19,8 +20,8 @@ namespace utils {
 class PolicyHeightMap {
     using Message = unitree_go::msg::dds_::HeightMap_;
 public:
-    explicit PolicyHeightMap(bool forward_elevation = false)
-        : width_(forward_elevation ? 9 : 17), cells_(width_ * 11) {}
+    explicit PolicyHeightMap(bool forward_elevation = false, float forward_offset = std::numeric_limits<float>::quiet_NaN())
+        : width_(forward_elevation ? 9 : 17), cells_(width_ * 11), forward_offset_(forward_offset) {}
 
     void start(const std::string& topic = "rt/go2/policy_height_map", double timeout = 0.5)
     {
@@ -43,8 +44,9 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         const double now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
         const double age = now - stamp_;
-        if (image_.empty() || !std::any_of(image_.begin() + cells_, image_.end(), [](float value) { return value == 0.0f; }) ||
-            age < -0.1 || age > timeout_ ||
+        // A fresh camera frame can legitimately be entirely unknown. Absence and
+        // staleness are separate from the missing-mask observation sent to the policy.
+        if (image_.empty() || age < -0.1 || age > timeout_ ||
             std::chrono::duration<double>(std::chrono::steady_clock::now() - received_).count() > timeout_) {
             image.assign(2 * cells_, 0.0f);
             std::fill(image.begin() + cells_, image.end(), 1.0f);
@@ -60,16 +62,21 @@ private:
         const double now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
         if (!std::isfinite(message.stamp()) || now - message.stamp() < -0.1 || now - message.stamp() > timeout_) return;
         const int source_width = message.width();
-        const bool full_map = source_width == 17 && (std::abs(message.origin()[0] + 0.8f) <= 1e-5f ||
-            std::abs(message.origin()[0] + 0.3f) <= 1e-5f);
-        const bool forward_map = source_width == 9 && (std::abs(message.origin()[0]) <= 1e-5f ||
-            std::abs(message.origin()[0] - 0.5f) <= 1e-5f);
+        const bool full_map = source_width == 17 && (std::isfinite(forward_offset_)
+            ? std::abs(message.origin()[0] - (-0.8f + forward_offset_)) <= 1e-5f
+            : (std::abs(message.origin()[0] + 0.8f) <= 1e-5f || std::abs(message.origin()[0] + 0.5f) <= 1e-5f ||
+               std::abs(message.origin()[0] + 0.3f) <= 1e-5f));
+        const bool forward_map = source_width == 9 && (std::isfinite(forward_offset_)
+            ? std::abs(message.origin()[0] - forward_offset_) <= 1e-5f
+            : (std::abs(message.origin()[0]) <= 1e-5f || std::abs(message.origin()[0] - 0.3f) <= 1e-5f ||
+               std::abs(message.origin()[0] - 0.5f) <= 1e-5f));
         if (message.frame_id() != "base_yaw_relative" || !(full_map || (width_ == 9 && forward_map)) || message.height() != 11 ||
             std::abs(message.resolution() - 0.1f) > 1e-5f ||
             std::abs(message.origin()[1] + 0.5f) > 1e-5f ||
             message.data().size() != static_cast<size_t>(source_width * 11) ||
             !std::all_of(message.data().begin(), message.data().end(), [missing](float value) {
-                return std::isfinite(value) && (missing ? (value == 0.0f || value == 1.0f) : std::abs(value) <= 2.0f);
+                // Training can export height_clip: null, including finite augmented outliers.
+                return std::isfinite(value) && (!missing || value == 0.0f || value == 1.0f);
             })) return;
         std::lock_guard<std::mutex> lock(mutex_);
         auto& pending = missing ? missing_ : elevation_;
@@ -96,5 +103,6 @@ private:
     double stamp_ = 0, timeout_ = 0.5;
     std::chrono::steady_clock::time_point received_;
     const int width_, cells_;
+    const float forward_offset_;
 };
 }

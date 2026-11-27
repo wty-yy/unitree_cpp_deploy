@@ -32,6 +32,15 @@ public:
         for (auto it = fsms.begin(); it != fsms.end(); ++it)
         {
             std::string fsm_name = it->first.as<std::string>();
+            if (it->second["type"].as<std::string>(fsm_name) == "RLBase")
+            {
+                const auto policy_dir = cfg[fsm_name]["policy_dir"];
+                if (!policy_dir || policy_dir.IsNull())
+                {
+                    spdlog::info("FSM: skipping {} without a policy_dir", fsm_name);
+                    continue;
+                }
+            }
             int id = it->second["id"].as<int>();
             FSMStringMap.insert({id, fsm_name});
         }
@@ -40,6 +49,7 @@ public:
         for (auto it = fsms.begin(); it != fsms.end(); ++it)
         {
             std::string fsm_name = it->first.as<std::string>();
+            if (!FSMStringMap.right.count(fsm_name)) continue;
             int id = it->second["id"].as<int>();
             std::string fsm_type = it->second["type"] ? it->second["type"].as<std::string>() : fsm_name;
             auto fsm_class = getFsmMap().find("State_" + fsm_type);
@@ -55,6 +65,13 @@ public:
 
     void start() 
     {
+        // Build GPU engines before enabling the control loop or accepting policy switches.
+        for (auto& state : states)
+        {
+            spdlog::info("FSM: warming up State_{} ...", state->getStateString());
+            state->warmup();
+        }
+
         // Start From State_Passive
         currentState = states[0];
         currentState->enter();

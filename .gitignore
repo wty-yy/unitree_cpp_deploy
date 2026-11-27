@@ -6,3 +6,5 @@ __pycache__/
 .vscode/
 mytest*
 runtime/
+/debug_ai/
+/debug_data/

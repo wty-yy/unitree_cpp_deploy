@@ -20,6 +20,8 @@ public:
 
     virtual void enter() {}
 
+    virtual void warmup() {}
+
     virtual void pre_run() {}
     virtual void run() {}
     virtual void post_run() {}

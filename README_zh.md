@@ -68,6 +68,36 @@ cd deploy/robots/go2
 cmake -B build && cmake --build build -j$(nproc)
 ```
 
+### x86_64 TensorRT
+
+x64 GPU ONNX Runtime 1.24.2 已包含 `libonnxruntime_providers_tensorrt.so`。系统需安装 NVIDIA 驱动、CUDA 12.x、cuDNN 9 和兼容的 TensorRT 10.x 运行时，无需单独编译 ONNX Runtime。版本要求见 [ONNX Runtime TensorRT 文档](https://onnxruntime.ai/docs/execution-providers/TensorRT-ExecutionProvider.html#requirements)。
+
+Ubuntu 24.04 沿用 G1 的运行时安装方式：从 [NVIDIA CUDA 仓库](https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/) 下载 `libnvinfer10`、`libnvinfer-plugin10` 和 `libnvonnxparsers10`。三个包选择相同的 TensorRT 版本和 CUDA 构建，并与本机 CUDA 环境匹配。其他 Ubuntu 版本使用对应的 NVIDIA 仓库。
+
+```bash
+# 在下载了上述三个运行时包的目录执行
+sudo dpkg -i ./libnvinfer10_*_amd64.deb ./libnvinfer-plugin10_*_amd64.deb ./libnvonnxparsers10_*_amd64.deb
+sudo ldconfig
+
+# 在本仓库根目录检查依赖，所有库均应找到，不能出现 not found
+ldd deploy/thirdparty/onnxruntime-linux-x64-gpu-1.24.2/lib/libonnxruntime_providers_tensorrt.so
+ldd deploy/thirdparty/onnxruntime-linux-x64-gpu-1.24.2/lib/libonnxruntime_providers_cuda.so
+
+# 已有 build 缓存了其他 ORT 路径时，显式指定 GPU 包
+cmake -S deploy/robots/go2 -B deploy/robots/go2/build \
+  -DONNXRUNTIME_ROOT="$PWD/deploy/thirdparty/onnxruntime-linux-x64-gpu-1.24.2"
+cmake --build deploy/robots/go2/build -j$(nproc)
+```
+
+[config.yaml](deploy/robots/go2/config/config.yaml) 中绑定到 `Velocity_Right` 的 Skill4 策略 `v0.3.1_mixed_stairs_climb_bound_skill4_5k_20261113` 默认开启 TensorRT：
+
+```yaml
+onnx_tensorrt: true
+onnx_warmup: true
+```
+
+后端按 TensorRT → CUDA → CPU 顺序注册。`onnx_cuda` 默认跟随 `onnx_tensorrt`，其他状态未配置时使用 CPU。控制循环启动前，每个策略预热两次，随后清空合成动作和循环状态。TensorRT 首次启动时在 `<policy_dir>/exported/trt_cache` 构建引擎，后续启动复用缓存。缓存应在目标机器生成，不在 x86 与 Orin 之间复制。将 `onnx_tensorrt` 设为 `false` 可让 Skill4 恢复 CPU 推理。
+
 ## 🚀 运行
 
 ### 🤖 Real Hardware
@@ -120,24 +150,27 @@ https://github.com/user-attachments/assets/d27f4d4b-208e-4212-b829-ad835e53c162
 | Velocity_Up | [go2_rl_lab/go2_mixed_moe_cts_v1.3.2resume_74k_0.687](logs/go2/go2_rl_lab/go2_mixed_moe_cts_v1.3.2resume_74k_0.687) |
 | Velocity_Down | [go2_rl_gym/go2_moe_cts_164k_0.6715](logs/go2/go2_rl_gym/go2_moe_cts_164k_0.6715) |
 | Velocity_Left | [go2_rl_lab/go2_mixed_moe_cts_v1.3_8192_89k_0.69](logs/go2/go2_rl_lab/go2_mixed_moe_cts_v1.3_8192_89k_0.69) |
-| Velocity_Right | [go2_rl_lab/go2_mixed_moe_cts_v1.3.2resume_82.5k_0.6929](logs/go2/go2_rl_lab/go2_mixed_moe_cts_v1.3.2resume_82.5k_0.6929) |
+| Velocity_Right | [go2_rl_lab/skill_moe/v0.3.1_mixed_stairs_climb_bound_skill4_5k_20261113](logs/go2/go2_rl_lab/skill_moe/v0.3.1_mixed_stairs_climb_bound_skill4_5k_20261113) |
 | 未绑定按键 | [go2_rl_robotlab/go2_moe_cts_v4.2_176k_0.6984](logs/go2/go2_rl_robotlab/go2_moe_cts_v4.2_176k_0.6984) |
 
 `go2_rl_robotlab` 作为额外 checkpoint 保留。使用时将对应状态的 `policy_dir` 指向该目录。
 
 #### ⚡ 加速模式
 
-普通速度范围由各模型 `params/deploy.yaml` 中的 `commands.base_velocity.ranges` 定义。Up、Left 和 Right 还配置了 `boost.ranges`：
+普通速度范围由各模型 `params/deploy.yaml` 中的 `commands.base_velocity.ranges` 定义。使用单级 `boost.ranges` 的模型配置如下：
 
 | 状态 | 纵向（m/s） | 横向（m/s） | 转向（rad/s） | YAML 路径 |
 |---|---|---|---|---|
 | Velocity_Up | `[-4.5, 4.2]` | `[-0.5, 0.5]` | `[-1.0, 1.0]` | [deploy.yaml](logs/go2/go2_rl_lab/go2_mixed_moe_cts_v1.3.2resume_74k_0.687/params/deploy.yaml#L14) |
 | Velocity_Left | `[-4.0, 4.0]` | `[-0.5, 0.5]` | `[-1.0, 1.0]` | [deploy.yaml](logs/go2/go2_rl_lab/go2_mixed_moe_cts_v1.3_8192_89k_0.69/params/deploy.yaml#L14) |
-| Velocity_Right | `[-4.5, 3.0]` | `[-0.5, 0.5]` | `[-1.0, 1.0]` | [deploy.yaml](logs/go2/go2_rl_lab/go2_mixed_moe_cts_v1.3.2resume_82.5k_0.6929/params/deploy.yaml#L14) |
 
 默认通过 `RT` 启用 boost，可在 [config.yaml](deploy/robots/go2/config/config.yaml) 中通过 `boost_button` 配置按钮。目前仅 `go2_rl_lab` 模型配置了 boost。
 
+模型也可改为定义 `commands.base_velocity.boost1` 和 `boost2`，各自包含 `enabled` 和 `ranges`。两键同时按下时优先 `boost2`。FSM 中 `boost1_button` 默认 `RB`，`boost2_button` 默认 `RT`；两者支持与状态切换相同的按键表达式。新的四技能模型包普通、boost1、boost2 的 x 前向上限分别为 1、2、4 m/s。已有单级 `boost` / `boost_button` 配置保持原有行为。
+
 策略目录相对于 [deploy/robots/go2/](deploy/robots/go2/) 解析。替换模型时同步更新 `policy.onnx` 和 `deploy.yaml`。
+
+在恢复模型的 `params/deploy.yaml` 中设置 `bad_orientation_check: false`，可允许起身策略在翻倒时继续运行。该选项默认为 `true`，其他模型仍在倾角超过 2 rad 时自动切换到 Passive。
 
 ### ⚙️ 配置与工具
 

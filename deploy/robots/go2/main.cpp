@@ -19,6 +19,7 @@ void init_fsm_state()
         // exit(0);
     }
     FSMState::lowcmd = std::make_unique<LowCmd_t>();
+    FSMState::command = FSMState::lowcmd->msg_;
     FSMState::lowstate = std::make_shared<LowState_t>();
     spdlog::info("Waiting for connection to robot...");
     FSMState::lowstate->wait_for_connection();
@@ -29,6 +30,15 @@ int main(int argc, char** argv)
 {
     // Load parameters
     auto vm = param::helper(argc, argv);
+    try {
+        FSMState::joint_torque_limits = go2::load_joint_torque_limits(param::config);
+    } catch (const std::exception& error) {
+        spdlog::error("Invalid Go2 joint torque limits: {}", error.what());
+        return 1;
+    }
+    const auto& limits = FSMState::joint_torque_limits;
+    spdlog::info("Joint torque request limits (N*m): hip={}, thigh={}, calf={}",
+        limits[0], limits[1], limits[2]);
 
     std::cout << " --- Unitree Robotics --- \n";
     std::cout << "     Go2 Controller \n";

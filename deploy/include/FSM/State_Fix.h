@@ -42,24 +42,29 @@ public:
         }
     }
 
-    void enter()
+    void enter() override
     {
+        FSMState::enter();
         // set gain
         for(int i(0); i < kp_.size(); ++i)
         {
-            auto & motor = lowcmd->msg_.motor_cmd()[i];
+            auto & motor = command.motor_cmd()[i];
             motor.kp() = kp_[i];
             motor.kd() = kd_[i];
             motor.dq() = motor.tau() = 0;
         }
 
 
-        // set initial position
-        std::vector<float> q0;
-        for(int i(0); i < kp_.size(); ++i) {
-            q0.push_back(lowcmd->msg_.motor_cmd()[i].q());
+        // Rebase the trajectory on one measured joint-state sample at entry.
+        {
+            std::lock_guard<std::mutex> lock(lowstate->mutex_);
+            auto& q0 = qs_.front();
+            q0.resize(kp_.size());
+            const auto& motors = lowstate->msg_.motor_state();
+            for(std::size_t i = 0; i < q0.size(); ++i) {
+                q0[i] = motors[i].q();
+            }
         }
-        qs_[0] = q0;
         t0_ = (double)unitree::common::GetCurrentTimeMillisecond() * 1e-3;
     }
 
@@ -69,7 +74,7 @@ public:
         auto q = linear_interpolate(t, ts_, qs_);
         
         for(int i(0); i < q.size(); ++i) {
-            lowcmd->msg_.motor_cmd()[i].q() = q[i];
+            command.motor_cmd()[i].q() = q[i];
         }
     }
 

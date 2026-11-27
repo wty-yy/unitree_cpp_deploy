@@ -73,6 +73,14 @@ State_RLBase::State_RLBase(int state_mode, std::string state_string)
     // Check if policy_dir exists and is not null
     if (!cfg["policy_dir"] || cfg["policy_dir"].IsNull()) {
         spdlog::warn("State_{}: Policy key 'policy_dir' is null or undefined. This state will be disabled.", state_string);
+        if (FSMStringMap.right.count("Passive")) {
+            this->registered_checks.emplace_back(
+                std::make_pair(
+                    []() -> bool { return true; },
+                    FSMStringMap.right.at("Passive")
+                )
+            );
+        }
         return;
     }
 
@@ -85,21 +93,46 @@ State_RLBase::State_RLBase(int state_mode, std::string state_string)
         std::make_shared<unitree::BaseArticulation<LowState_t::SharedPtr>>(FSMState::lowstate),
         cfg
     );
+    (void)go2::policy_order_position_limits(joint_position_limits_, env->robot->data.joint_ids_map);
+    spdlog::info(
+        "State_{}: joint_position_limits enabled={} margin={:.4f} rad warn_interval={:.2f}s",
+        state_string, joint_position_limits_.enabled,
+        joint_position_limits_.margin, joint_position_limits_.warn_interval_s);
+    env->recording_state = state_string;
+    robot_automation::MotionRecording::instance().policy(
+        state_string, policy_dir.string(), YAML::Dump(param::config), YAML::Dump(env->policy_cfg));
     env->external_velocity_enabled = state_string.rfind("Velocity_", 0) == 0;
-    env->alg = std::make_unique<isaaclab::OrtRunner>(policy_dir / "exported" / "policy.onnx");
-    const auto router_config = policy_dir / "exported" / "router.yaml";
-    if (std::filesystem::is_regular_file(router_config)) {
-        const auto experts = YAML::LoadFile(router_config.string())["expert_order"].as<std::vector<std::string>>();
-        policy_selection_ = std::make_unique<utils::PolicySelectionPublisher>(experts);
+    const auto model_path = policy_dir / "exported" / "policy.onnx";
+    env->alg = std::make_unique<isaaclab::OrtRunner>(model_path, cfg);
+    const auto router_config = model_path.parent_path() / "router.yaml";
+    const auto onnx_expert_order = env->alg->model_metadata("expert_order");
+    auto weights_dim = env->alg->output_size("expert_weights");
+    if (!weights_dim) weights_dim = env->alg->output_size("router_weights");
+    std::string expert_warning;
+    auto expert_resolution = utils::resolve_expert_order(
+        onnx_expert_order, router_config, weights_dim, &expert_warning);
+    if (!expert_warning.empty()) {
+        spdlog::warn("State_{}: {}", state_string, expert_warning);
+    }
+    if (!expert_resolution.names.empty()) {
+        env->recording_expert_names = expert_resolution.names;
+        robot_automation::MotionRecording::instance().policy_experts(
+            state_string, expert_resolution.names, expert_resolution.source);
+        policy_selection_ = std::make_unique<utils::PolicySelectionPublisher>(expert_resolution.names);
+        spdlog::info("State_{}: expert display enabled ({}, {} experts)",
+                     state_string, expert_resolution.source, expert_resolution.names.size());
     }
 
 
-    this->registered_checks.emplace_back(
-        std::make_pair(
-            [&]()->bool{ return isaaclab::mdp::bad_orientation(env.get(), 2.0); },
-            FSMStringMap.right.at("Passive")
-        )
-    );
+    if (env->policy_cfg["bad_orientation_check"].as<bool>(true))
+    {
+        this->registered_checks.emplace_back(
+            std::make_pair(
+                [&]()->bool{ return isaaclab::mdp::bad_orientation(env.get(), 2.0); },
+                FSMStringMap.right.at("Passive")
+            )
+        );
+    }
 
     const auto logging_cfg = cfg["logging"];
     enable_logging = logging_cfg && (logging_cfg.IsMap()
@@ -196,6 +229,18 @@ State_RLBase::State_RLBase(int state_mode, std::string state_string)
     }
 }
 
+void State_RLBase::warmup()
+{
+    if (!env || !env->alg) return;
+    const auto cfg = param::config["FSM"][getStateString()];
+    if (!cfg["onnx_warmup"].as<bool>(true))
+    {
+        spdlog::info("State_{}: ONNX warmup disabled by config", getStateString());
+        return;
+    }
+    env->alg->warmup();
+}
+
 void State_RLBase::start_logging()
 {
     if (!enable_logging || logger)
@@ -229,7 +274,10 @@ void State_RLBase::start_logging()
 
 void State_RLBase::run()
 {
-    if (!env) return;
+    if (!env) {
+        track_measured_joint_positions();
+        return;
+    }
 
     // Check for L2 + Y to toggle fixed command execution
     if (env->fixed_command_enabled) {
@@ -261,10 +309,12 @@ void State_RLBase::run()
         }
     }
 
-    auto action = env->action_manager->processed_actions();
-    for(int i(0); i < env->robot->data.joint_ids_map.size(); i++) {
-        lowcmd->msg_.motor_cmd()[env->robot->data.joint_ids_map[i]].q() = action[i];
-    }
+    go2::apply_policy_target_or_hold(
+        policy_target_,
+        pending_target_,
+        env->robot->data.joint_ids_map,
+        command.motor_cmd(),
+        [this]() { return read_measured_sdk_q(); });
 
     auto udp_it = joint_pos_udp_states.find(getState());
     if (udp_it != joint_pos_udp_states.end()) {
@@ -475,7 +525,15 @@ void State_RLBase::run()
 
     if (log_inference_outputs_)
     {
-        const auto weights_it = snapshot.inference_results.find("weights");
+        auto weights_it = snapshot.inference_results.find("expert_weights");
+        if (weights_it == snapshot.inference_results.end())
+        {
+            weights_it = snapshot.inference_results.find("router_weights");
+        }
+        if (weights_it == snapshot.inference_results.end())
+        {
+            weights_it = snapshot.inference_results.find("weights");
+        }
         if (weights_it != snapshot.inference_results.end())
         {
             logger->add("weight", weights_it->second);

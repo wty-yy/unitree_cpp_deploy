@@ -66,9 +66,10 @@ public:
         return _processed_actions;
     }
 
-    void reset()
+    void reset() override
     {
         _raw_actions.assign(_action_dim, 0.0f);
+        _processed_actions.assign(_action_dim, 0.0f);
     }
 
 protected:

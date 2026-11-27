@@ -68,6 +68,36 @@ cd deploy/robots/go2
 cmake -B build && cmake --build build -j$(nproc)
 ```
 
+### TensorRT on x86_64
+
+The x64 GPU ONNX Runtime 1.24.2 package includes `libonnxruntime_providers_tensorrt.so`. Install the NVIDIA driver, CUDA 12.x, cuDNN 9 and compatible TensorRT 10.x runtime libraries; a separate ONNX Runtime build is unnecessary. See the [ONNX Runtime TensorRT requirements](https://onnxruntime.ai/docs/execution-providers/TensorRT-ExecutionProvider.html#requirements).
+
+For Ubuntu 24.04, follow the same runtime installation method as G1: download `libnvinfer10`, `libnvinfer-plugin10` and `libnvonnxparsers10` from the [NVIDIA CUDA repository](https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/). Choose the same TensorRT version and CUDA build for all three packages, matching your CUDA environment. Use the NVIDIA repository for your Ubuntu version on other releases.
+
+```bash
+# In the directory containing the three downloaded runtime packages
+sudo dpkg -i ./libnvinfer10_*_amd64.deb ./libnvinfer-plugin10_*_amd64.deb ./libnvonnxparsers10_*_amd64.deb
+sudo ldconfig
+
+# From this repository root; resolve every dependency without "not found"
+ldd deploy/thirdparty/onnxruntime-linux-x64-gpu-1.24.2/lib/libonnxruntime_providers_tensorrt.so
+ldd deploy/thirdparty/onnxruntime-linux-x64-gpu-1.24.2/lib/libonnxruntime_providers_cuda.so
+
+# Select the GPU package explicitly when an existing build caches another ORT path
+cmake -S deploy/robots/go2 -B deploy/robots/go2/build \
+  -DONNXRUNTIME_ROOT="$PWD/deploy/thirdparty/onnxruntime-linux-x64-gpu-1.24.2"
+cmake --build deploy/robots/go2/build -j$(nproc)
+```
+
+The Skill4 policy `v0.3.1_mixed_stairs_climb_bound_skill4_5k_20261113`, bound to `Velocity_Right` in [config.yaml](deploy/robots/go2/config/config.yaml), enables TensorRT by default:
+
+```yaml
+onnx_tensorrt: true
+onnx_warmup: true
+```
+
+Providers are registered in TensorRT → CUDA → CPU order. `onnx_cuda` defaults to `onnx_tensorrt`; other states use CPU unless configured. All policies run two warmup iterations before the control loop starts, then discard synthetic actions and recurrent state. The first TensorRT startup builds engines in `<policy_dir>/exported/trt_cache`; later starts reuse the cache. Generate caches on the target machine rather than copying them between x86 and Orin. Set `onnx_tensorrt: false` to return Skill4 to CPU.
+
 ## 🚀 Run
 
 ### 🤖 Real Hardware
@@ -120,24 +150,27 @@ The five policies live in [logs/go2/](logs/go2/). Each contains `exported/policy
 | Velocity_Up | [go2_rl_lab/go2_mixed_moe_cts_v1.3.2resume_74k_0.687](logs/go2/go2_rl_lab/go2_mixed_moe_cts_v1.3.2resume_74k_0.687) |
 | Velocity_Down | [go2_rl_gym/go2_moe_cts_164k_0.6715](logs/go2/go2_rl_gym/go2_moe_cts_164k_0.6715) |
 | Velocity_Left | [go2_rl_lab/go2_mixed_moe_cts_v1.3_8192_89k_0.69](logs/go2/go2_rl_lab/go2_mixed_moe_cts_v1.3_8192_89k_0.69) |
-| Velocity_Right | [go2_rl_lab/go2_mixed_moe_cts_v1.3.2resume_82.5k_0.6929](logs/go2/go2_rl_lab/go2_mixed_moe_cts_v1.3.2resume_82.5k_0.6929) |
+| Velocity_Right | [go2_rl_lab/skill_moe/v0.3.1_mixed_stairs_climb_bound_skill4_5k_20261113](logs/go2/go2_rl_lab/skill_moe/v0.3.1_mixed_stairs_climb_bound_skill4_5k_20261113) |
 | Unassigned | [go2_rl_robotlab/go2_moe_cts_v4.2_176k_0.6984](logs/go2/go2_rl_robotlab/go2_moe_cts_v4.2_176k_0.6984) |
 
 `go2_rl_robotlab` is retained as an additional checkpoint. To use it, set the desired state's `policy_dir` to this directory.
 
 #### ⚡ Boost Speed
 
-Normal speed ranges come from `commands.base_velocity.ranges` in each model's `params/deploy.yaml`. Up, Left, and Right also define `boost.ranges`:
+Normal speed ranges come from `commands.base_velocity.ranges` in each model's `params/deploy.yaml`. For models with single-level `boost.ranges`:
 
 | State | Longitudinal (m/s) | Lateral (m/s) | Yaw (rad/s) | YAML path |
 |---|---|---|---|---|
 | Velocity_Up | `[-4.5, 4.2]` | `[-0.5, 0.5]` | `[-1.0, 1.0]` | [deploy.yaml](logs/go2/go2_rl_lab/go2_mixed_moe_cts_v1.3.2resume_74k_0.687/params/deploy.yaml#L14) |
 | Velocity_Left | `[-4.0, 4.0]` | `[-0.5, 0.5]` | `[-1.0, 1.0]` | [deploy.yaml](logs/go2/go2_rl_lab/go2_mixed_moe_cts_v1.3_8192_89k_0.69/params/deploy.yaml#L14) |
-| Velocity_Right | `[-4.5, 3.0]` | `[-0.5, 0.5]` | `[-1.0, 1.0]` | [deploy.yaml](logs/go2/go2_rl_lab/go2_mixed_moe_cts_v1.3.2resume_82.5k_0.6929/params/deploy.yaml#L14) |
 
 Boost uses `RT` by default. Configure the button with `boost_button` in [config.yaml](deploy/robots/go2/config/config.yaml). Currently, only `go2_rl_lab` models have boost configured.
 
+Models may instead define `commands.base_velocity.boost1` and `boost2`, each with `enabled` and `ranges`. In that case `boost2` takes priority when both buttons are held. FSM `boost1_button` defaults to `RB`, and `boost2_button` to `RT`; both accept the same joystick expressions as transitions. The new four-skill package uses x upper limits 1 m/s normally, 2 m/s for boost1, and 4 m/s for boost2. Existing single-level `boost` / `boost_button` configurations retain their behavior.
+
 Policy paths resolve relative to [deploy/robots/go2/](deploy/robots/go2/). Replace `policy.onnx` and `deploy.yaml` together when changing a model.
+
+Set `bad_orientation_check: false` in a recovery model's `params/deploy.yaml` to allow its get-up policy to run while inverted. This option defaults to `true`, preserving the automatic transition to Passive above a 2 rad tilt for other models.
 
 ### ⚙️ Configuration and tools
 

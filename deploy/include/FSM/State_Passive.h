@@ -17,18 +17,19 @@ public:
             auto values = motor_mode.as<std::vector<int>>();
             for(int i(0); i<values.size(); ++i)
             {
-                lowcmd->msg_.motor_cmd()[i].mode() = values[i];
+                command.motor_cmd()[i].mode() = values[i];
             }
         }
     } 
 
-    void enter()
+    void enter() override
     {
+        FSMState::enter();
         // set gain
         static auto kd = param::config["FSM"]["Passive"]["kd"].as<std::vector<float>>();
         for(int i(0); i < kd.size(); ++i)
         {
-            auto & motor = lowcmd->msg_.motor_cmd()[i];
+            auto & motor = command.motor_cmd()[i];
             motor.kp() = 0;
             motor.kd() = kd[i];
             motor.dq() = 0;
@@ -38,9 +39,10 @@ public:
 
     void run()
     {
-        for(int i(0); i < lowcmd->msg_.motor_cmd().size(); ++i)
+        std::lock_guard<std::mutex> lock(lowstate->mutex_);
+        for(int i(0); i < command.motor_cmd().size(); ++i)
         {
-            lowcmd->msg_.motor_cmd()[i].q() = lowstate->msg_.motor_state()[i].q();
+            command.motor_cmd()[i].q() = lowstate->msg_.motor_state()[i].q();
         }
     }
 };

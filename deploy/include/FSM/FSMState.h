@@ -1,6 +1,8 @@
 #pragma once
 
 #include "Types.h"
+#include "JointPositionLimit.h"
+#include "JointTorqueLimit.h"
 #include "param.h"
 #include "FSM/BaseState.h"
 #include "isaaclab/devices/keyboard/keyboard.h"
@@ -14,11 +16,16 @@ class FSMState : public BaseState
 {
 public:
     FSMState(int state, std::string state_string) 
-    : BaseState(state, state_string) 
+    : BaseState(state, state_string)
     {
         spdlog::info("Initializing State_{} ...", state_string);
 
-        auto transitions = param::config["FSM"][state_string]["transitions"];
+        const auto cfg = param::config["FSM"][state_string];
+        go2::reject_direct_torque_config(param::config);
+        go2::reject_direct_torque_config(cfg);
+        joint_position_limits_ = go2::load_joint_position_limits(param::config, cfg);
+
+        auto transitions = cfg["transitions"];
 
         if(transitions)
         {
@@ -57,18 +64,35 @@ public:
         );
     }
 
+    void enter() override {}
+
     void pre_run()
     {
         lowstate->update();
         if(keyboard) keyboard->update();
     }
 
-    void post_run()
+    void post_run() override
     {
+        if (!lowcmd->trylock()) return;
+
+        // The FSM owns the nominal command. The DDS thread only sees the limited copy.
+        lowcmd->msg_ = command;
+        auto& motors = lowcmd->msg_.motor_cmd();
+        {
+            std::lock_guard<std::mutex> lock(lowstate->mutex_);
+            const auto& feedback = lowstate->msg_.motor_state();
+            for (std::size_t i = 0; i < go2::leg_count * joint_torque_limits.size(); ++i) {
+                const double limit = joint_torque_limits[i % joint_torque_limits.size()];
+                go2::limit_motor_torque(motors[i], feedback[i], limit);
+            }
+        }
         lowcmd->unlockAndPublish();
     }
 
     static std::unique_ptr<LowCmd_t> lowcmd;
+    inline static LowCmd_t::MsgType command;
+    inline static auto joint_torque_limits = go2::default_joint_torque_limits;
     static std::shared_ptr<LowState_t> lowstate;
     static std::shared_ptr<Keyboard> keyboard;
 
@@ -144,6 +168,9 @@ public:
         effective_.rx(has_axes ? axes[2] : real.rx());
         effective_.ry(has_axes ? axes[3] : real.ry());
     }
+
+protected:
+    go2::JointPositionLimitConfig joint_position_limits_{};
 
 private:
     inline static Joystick effective_{};

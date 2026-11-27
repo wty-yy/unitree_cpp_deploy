@@ -4,10 +4,14 @@
 #pragma once
 
 #include "onnxruntime_cxx_api.h"
+#include <yaml-cpp/yaml.h>
 #include <chrono>
+#include <filesystem>
+#include <iostream>
 #include <limits>
 #include <mutex>
 #include <map>
+#include <optional>
 #include <unordered_map>
 #include <string>
 #include <algorithm>
@@ -22,8 +26,11 @@ class Algorithms
 public:
     virtual ~Algorithms() = default;
     virtual void reset() {}
+    virtual void warmup(int /*iterations*/ = 2) {}
     virtual std::vector<float> act(std::unordered_map<std::string, std::vector<float>> obs) = 0;
     virtual std::map<std::string, std::vector<float>> forward(std::unordered_map<std::string, std::vector<float>> obs) { return {}; }
+    virtual std::optional<std::string> model_metadata(const std::string& /*key*/) const { return std::nullopt; }
+    virtual std::optional<std::size_t> output_size(const std::string& /*name*/) const { return std::nullopt; }
     
     std::vector<float> get_action()
     {
@@ -43,15 +50,17 @@ protected:
 class OrtRunner : public Algorithms
 {
 public:
-    OrtRunner(std::string model_path)
+    OrtRunner(std::string model_path, const YAML::Node& cfg = YAML::Node())
+        : model_path_(std::move(model_path))
     {
         // Init Model
         env = Ort::Env(ORT_LOGGING_LEVEL_WARNING, "onnx_model");
         session_options.SetGraphOptimizationLevel(ORT_ENABLE_EXTENDED);
         session_options.SetIntraOpNumThreads(1);
         session_options.SetInterOpNumThreads(1);
+        configure_providers(cfg);
 
-        session = std::make_unique<Ort::Session>(env, model_path.c_str(), session_options);
+        session = std::make_unique<Ort::Session>(env, model_path_.c_str(), session_options);
 
         // Dynamic input detection
         size_t num_inputs = session->GetInputCount();
@@ -127,6 +136,13 @@ public:
         for(size_t i = 0; i < num_outputs; i++) {
             auto name = session->GetOutputNameAllocated(i, allocator);
             output_names_strings.push_back(name.get());
+            const auto out_type = session->GetOutputTypeInfo(i);
+            const auto out_shape = out_type.GetTensorTypeAndShapeInfo().GetShape();
+            if (out_shape.size() == 2 && out_shape[1] > 0) {
+                output_sizes_[output_names_strings.back()] = static_cast<std::size_t>(out_shape[1]);
+            } else if (out_shape.size() == 1 && out_shape[0] > 0) {
+                output_sizes_[output_names_strings.back()] = static_cast<std::size_t>(out_shape[0]);
+            }
         }
         
         for(size_t i = 0; i < num_outputs; i++) {
@@ -134,14 +150,24 @@ public:
         }
 
         if (is_skill_moe) {
-            if (output_names_strings != std::vector<std::string>{"actions"})
-                throw std::runtime_error("Skill-MoE requires only the actions output.");
+            if (output_names_strings != std::vector<std::string>{"actions"} &&
+                output_names_strings != std::vector<std::string>{"actions", "expert_weights"} &&
+                output_names_strings != std::vector<std::string>{"actions", "router_weights"})
+                throw std::runtime_error("Skill-MoE requires actions and optional expert_weights/router_weights outputs.");
             const auto type = session->GetOutputTypeInfo(0);
             const auto tensor = type.GetTensorTypeAndShapeInfo();
             const auto shape = tensor.GetShape();
             if (tensor.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT || shape.size() != 2 ||
                 (shape[0] != 1 && shape[0] != -1) || shape[1] != 12)
                 throw std::runtime_error("Skill-MoE actions must have shape [batch,12] and float type.");
+            if (num_outputs == 2) {
+                const auto weights_type = session->GetOutputTypeInfo(1);
+                const auto weights_tensor = weights_type.GetTensorTypeAndShapeInfo();
+                const auto weights_shape = weights_tensor.GetShape();
+                if (weights_tensor.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||
+                    weights_shape.size() != 2 || weights_shape[0] != shape[0] || weights_shape[1] <= 0)
+                    throw std::runtime_error("Skill-MoE " + output_names_strings[1] + " must have shape [batch,experts] and float type.");
+            }
             for (size_t i = 0; i < num_inputs; ++i) {
                 const auto input_type = session->GetInputTypeInfo(i);
                 if (input_type.GetTensorTypeAndShapeInfo().GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT)
@@ -179,8 +205,53 @@ public:
     void reset() override
     {
         for (auto& state : recurrent_state_) std::fill(state.second.begin(), state.second.end(), 0.0f);
+        last_onnx_inference_ms_ = std::numeric_limits<double>::quiet_NaN();
         std::lock_guard<std::mutex> lock(act_mtx_);
         std::fill(action.begin(), action.end(), 0.0f);
+    }
+
+    // TensorRT can build dynamic-shape engines on the first Run, not at session creation.
+    // Warm up without sensors, then discard all synthetic actions and recurrent state.
+    void warmup(int iterations = 2) override
+    {
+        std::unordered_map<std::string, std::vector<float>> obs;
+        for (size_t i = 0; i < input_names_strings.size(); ++i)
+            obs.emplace(input_names_strings[i], std::vector<float>(input_sizes[i], 0.0f));
+        // Skill-MoE's gravity history contains ten consecutive xyz frames in
+        // [30,60). Seed upright gravity to keep its foot transform well defined.
+        if (obs.count("history") && obs.count("height_map"))
+        {
+            for (size_t i = 32; i < 60; i += 3) obs.at("history")[i] = -1.0f;
+        }
+
+        const auto start = std::chrono::steady_clock::now();
+        reset();
+        try {
+            for (int i = 0; i < iterations; ++i) OrtRunner::forward(obs);
+        } catch (...) {
+            reset();
+            throw;
+        }
+        reset();
+        std::cout << "OrtRunner: warmup " << model_path_ << " iterations=" << iterations
+                  << " total_ms=" << std::chrono::duration<double, std::milli>(
+                         std::chrono::steady_clock::now() - start).count() << std::endl;
+    }
+
+    std::optional<std::string> model_metadata(const std::string& key) const override
+    {
+        if (!session) return std::nullopt;
+        Ort::AllocatorWithDefaultOptions local_allocator;
+        const auto value = session->GetModelMetadata().LookupCustomMetadataMapAllocated(key.c_str(), local_allocator);
+        if (!value) return std::nullopt;
+        return std::string(value.get());
+    }
+
+    std::optional<std::size_t> output_size(const std::string& name) const override
+    {
+        const auto it = output_sizes_.find(name);
+        if (it == output_sizes_.end()) return std::nullopt;
+        return it->second;
     }
 
     std::vector<float> act(std::unordered_map<std::string, std::vector<float>> obs) override
@@ -260,6 +331,59 @@ public:
     }
 
 private:
+    void configure_providers(const YAML::Node& cfg)
+    {
+        const bool enable_tensorrt = cfg["onnx_tensorrt"].as<bool>(false);
+        const bool enable_cuda = cfg["onnx_cuda"].as<bool>(enable_tensorrt);
+        const int device_id = cfg["onnx_cuda_device"].as<int>(0);
+        const auto providers = Ort::GetAvailableProviders();
+        auto available = [&](const char* name) {
+            return std::find(providers.begin(), providers.end(), name) != providers.end();
+        };
+        auto append = [&](OrtStatus* status, const char* provider) {
+            if (!status) return true;
+            std::cerr << "OrtRunner: " << provider << " unavailable: "
+                      << Ort::GetApi().GetErrorMessage(status) << std::endl;
+            Ort::GetApi().ReleaseStatus(status);
+            return false;
+        };
+
+        bool tensorrt = false;
+        if (enable_tensorrt && available("TensorrtExecutionProvider"))
+        {
+            const auto cache = (std::filesystem::absolute(model_path_).parent_path() / "trt_cache").string();
+            std::filesystem::create_directories(cache);
+            OrtTensorRTProviderOptions options{};
+            options.device_id = device_id;
+            options.trt_max_partition_iterations = 1000;
+            options.trt_min_subgraph_size = 1;
+            options.trt_max_workspace_size = 1ULL << 30;
+            options.trt_fp16_enable = 0;
+            options.trt_int8_enable = 0;
+            options.trt_engine_cache_enable = 1;
+            options.trt_engine_cache_path = cache.c_str();
+            tensorrt = append(Ort::GetApi().SessionOptionsAppendExecutionProvider_TensorRT(
+                session_options, &options), "TensorRT");
+        }
+        if (enable_tensorrt && !tensorrt)
+            std::cerr << "OrtRunner: requested TensorRT could not be enabled for " << model_path_ << std::endl;
+
+        // TensorRT handles supported subgraphs, followed by CUDA and the default CPU provider.
+        bool cuda = false;
+        if (enable_cuda && available("CUDAExecutionProvider"))
+        {
+            OrtCUDAProviderOptions options{};
+            options.device_id = device_id;
+            cuda = append(Ort::GetApi().SessionOptionsAppendExecutionProvider_CUDA(
+                session_options, &options), "CUDA");
+        }
+        if (enable_cuda && !cuda)
+            std::cerr << "OrtRunner: requested CUDA could not be enabled for " << model_path_ << std::endl;
+        std::cout << "OrtRunner: " << model_path_ << " registered execution providers: "
+                  << (tensorrt ? "TensorRT > " : "") << (cuda ? "CUDA > " : "") << "CPU" << std::endl;
+    }
+
+    std::string model_path_;
     std::unordered_map<std::string, std::vector<float>> recurrent_state_;
     Ort::Env env;
     Ort::SessionOptions session_options;
@@ -270,6 +394,7 @@ private:
     std::vector<std::string> input_names_strings;
     std::vector<const char*> output_names;
     std::vector<std::string> output_names_strings;
+    std::unordered_map<std::string, std::size_t> output_sizes_;
 
     std::vector<std::vector<int64_t>> input_shapes;
     std::vector<int64_t> input_sizes;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "utils/MotionRecording.h"
+
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
@@ -94,11 +96,14 @@ public:
 
     void update(const std::string& state, bool manual, bool robot_connected) {
         std::lock_guard<std::mutex> guard(mutex_);
+        MotionRecording::instance().state(state);
         if (state != state_) {
             clear("FSM changed to " + state);
             ranges_ = {};
             limits_ready_ = false;
             boost_active_ = false;
+            policy_selection_ = {{"active", false}};
+            policy_selection_updated_ = 0;
             state_ = state;
             ++generation_;
         }
@@ -108,6 +113,18 @@ public:
         if (manual) clear("Manual controller takeover");
         else if (!robot_connected) clear("Robot state timed out");
         else if (!accepts_external_velocity(state)) clear("Only Velocity_Up/Down/Left/Right accept external velocity");
+    }
+
+    void update_policy_selection(const Json& payload) {
+        std::lock_guard<std::mutex> guard(mutex_);
+        policy_selection_ = payload;
+        policy_selection_updated_ = now();
+    }
+
+    void clear_policy_selection() {
+        std::lock_guard<std::mutex> guard(mutex_);
+        policy_selection_ = {{"active", false}};
+        policy_selection_updated_ = 0;
     }
 
     // Called by the policy observation with the same ranges used for its joystick.
@@ -216,6 +233,10 @@ private:
     Json handle_locked(const Json& request) {
         try {
             const std::string type = request.at("type").get<std::string>();
+            if (type == "recording_info")
+                return {{"ok", true}, {"motion", MotionRecording::instance().info(request.value("state", std::string()))}};
+            if (type == "recording_batch")
+                return {{"ok", true}, {"motion", MotionRecording::instance().batch(request.value("after", std::uint64_t(0)))}};
             if (type == "policy_catalog")
                 return {{"ok", !policy_catalog_.empty()}, {"policy_catalog", policy_catalog_}};
             if (type == "status") return status(true, "");
@@ -358,12 +379,17 @@ private:
         if (armed_ && !ready()) clear("FSM heartbeat lost or control unavailable");
         const bool active = armed_ && now() < deadline_;
         if (!active) velocity_ = {0, 0, 0};
+        const bool selection_fresh =
+            policy_selection_.value("active", false) &&
+            connected_ && now() - updated_ < 0.1 &&
+            now() - policy_selection_updated_ <= 0.5;
         return {{"ok", ok}, {"error", error}, {"state", state_},
                 {"connected", connected_ && now() - updated_ < 0.1},
                 {"manual_override", manual_}, {"armed", armed_},
                 {"remote_active", active}, {"ready_to_arm", ready()},
                 {"generation", generation_}, {"reason", reason_},
                 {"policy_catalog_id", policy_catalog_.value("id", std::string{})},
+                {"policy_selection", selection_fresh ? policy_selection_ : Json{{"active", false}}},
                 {"requested_state", state_request_pending_ ? requested_state_ : ""},
                 {"state_request_ok", state_request_ok_},
                 {"state_request_message", state_request_message_},
@@ -397,6 +423,8 @@ private:
     Json policy_directories_ = Json::object();
     Json policy_overlays_ = Json::array();
     Json policy_catalog_ = Json::object();
+    Json policy_selection_ = {{"active", false}};
+    double policy_selection_updated_ = 0;
     std::mutex mutex_;
     std::string state_ = "Initializing", owner_, reason_ = "Not armed", path_;
     std::string requested_state_, state_request_message_;

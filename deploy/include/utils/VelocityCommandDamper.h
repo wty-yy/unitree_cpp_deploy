@@ -5,10 +5,9 @@
 // configurable speed-dependent first-order damping and acceleration limits to
 // vx. Lateral and yaw commands remain unfiltered.
 //
-// When commands.base_velocity.boost is present in the model deploy.yaml,
-// holding the boost button configured per FSM state (fsm_cfg boost_button,
-// default RT) scales the joystick commands with the boosted ranges instead of
-// the regular ones.
+// Model commands.base_velocity may define boost1 and boost2 ranges; boost1
+// takes priority. FSM boost1_button/boost2_button accept joystick DSL expressions
+// (defaults RB/RT). Legacy boost/boost_button retains its existing behavior.
 
 #pragma once
 
@@ -21,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <stdexcept>
@@ -53,22 +53,29 @@ public:
     {
         if (!has_command_ranges_) {
             command_.assign(3, 0.0f);
+            command_source_ = "unavailable";
             return;
         }
 
         if (use_fixed_command) {
+            command_source_ = "fixed";
             boost_active_ = false;
+            boost2_active_ = false;
             std::copy(fixed_command.begin(), fixed_command.end(), command_.begin());
         } else {
-            boost_active_ = boost_enabled_ && boost_button_ != nullptr && boost_button_->pressed;
+            const bool boost1_active = boost_condition_ && boost_condition_(*joystick_);
+            boost2_active_ = !boost1_active && boost2_condition_ && boost2_condition_(*joystick_);
+            boost_active_ = boost1_active || boost2_active_;
             if (external_active_) {
+                command_source_ = "external";
                 std::copy(external_command_.begin(), external_command_.end(), command_.begin());
             } else {
                 if (joystick_ == nullptr) {
                     throw std::runtime_error("VelocityCommandDamper joystick is not configured");
                 }
 
-                const auto& ranges = boost_active_ ? boost_command_ranges_ : command_ranges_;
+                command_source_ = "joystick";
+                const auto& ranges = active_ranges();
                 command_[0] = scale_command(joystick_->ly(), ranges[0]);
                 command_[1] = scale_command(-joystick_->lx(), ranges[1]);
                 command_[2] = scale_command(-joystick_->rx(), ranges[2]);
@@ -82,6 +89,7 @@ public:
     {
         vx_ = 0.0f;
         boost_active_ = false;
+        boost2_active_ = false;
         command_.assign(3, 0.0f);
     }
 
@@ -97,7 +105,7 @@ public:
 
     const std::array<Range, 3>& active_ranges() const
     {
-        return boost_active_ ? boost_command_ranges_ : command_ranges_;
+        return boost2_active_ ? boost2_command_ranges_ : (boost_active_ ? boost_command_ranges_ : command_ranges_);
     }
 
     // The external lease supplies physical velocities instead of scaled joystick axes.
@@ -111,6 +119,9 @@ public:
     {
         external_active_ = false;
     }
+
+    const char* command_source() const { return command_source_; }
+    int boost_level() const { return boost2_active_ ? 2 : (boost_active_ ? 1 : 0); }
 
     bool boost_active() const
     {
@@ -141,51 +152,32 @@ private:
 
     void configure_boost(const YAML::Node& policy_cfg, const YAML::Node& fsm_cfg)
     {
-        boost_enabled_ = false;
         boost_active_ = false;
-        boost_button_ = nullptr;
+        boost2_active_ = false;
+        boost_condition_ = {};
+        boost2_condition_ = {};
         boost_command_ranges_ = {};
-
-        const auto commands_cfg = policy_cfg["commands"];
-        const auto base_velocity_cfg = commands_cfg
-            ? commands_cfg["base_velocity"]
-            : YAML::Node();
-        const auto boost_cfg = base_velocity_cfg
-            ? base_velocity_cfg["boost"]
-            : YAML::Node();
-        if (!boost_cfg) {
-            return;
+        boost2_command_ranges_ = {};
+        const auto base = policy_cfg["commands"] ? policy_cfg["commands"]["base_velocity"] : YAML::Node();
+        if (!base) return;
+        const bool two_levels = base["boost1"].IsDefined() || base["boost2"].IsDefined();
+        for (int level = 1; level <= 2; ++level) {
+            const auto cfg = base[two_levels ? (level == 1 ? "boost1" : "boost2") : "boost"];
+            if ((!two_levels && level == 2) || !cfg || !cfg["enabled"].as<bool>(true)) continue;
+            if (!joystick_) throw std::invalid_argument("VelocityCommandDamper boost requires a joystick");
+            const char* key = two_levels ? (level == 1 ? "boost1_button" : "boost2_button") : "boost_button";
+            const auto button = fsm_cfg ? fsm_cfg[key] : YAML::Node();
+            const auto expression = button.as<std::string>(two_levels ? (level == 1 ? "RB" : "RT") : "RT");
+            unitree::common::dsl::Parser parser(expression);
+            const auto ast = parser.Parse();
+            auto& condition = level == 1 ? boost_condition_ : boost2_condition_;
+            condition = unitree::common::dsl::Compile(*ast);
+            const auto ranges = cfg["ranges"] ? cfg["ranges"] : cfg;
+            auto& target = level == 1 ? boost_command_ranges_ : boost2_command_ranges_;
+            target = {parse_range(ranges, "lin_vel_x"), parse_range(ranges, "lin_vel_y"), parse_range(ranges, "ang_vel_z")};
+            spdlog::info("Velocity boost{}: hold [{}], vx=[{},{}], vy=[{},{}], yaw=[{},{}]",
+                level, expression, target[0][0], target[0][1], target[1][0], target[1][1], target[2][0], target[2][1]);
         }
-
-        const bool enabled = boost_cfg["enabled"]
-            ? boost_cfg["enabled"].as<bool>()
-            : true;
-        if (!enabled) {
-            return;
-        }
-        if (joystick_ == nullptr) {
-            throw std::invalid_argument("VelocityCommandDamper boost requires a joystick");
-        }
-
-        const auto button_cfg = fsm_cfg ? fsm_cfg["boost_button"] : YAML::Node();
-        const std::string button_name = button_cfg
-            ? button_cfg.as<std::string>()
-            : "RT";
-        boost_button_ = &unitree::common::dsl::GetKey(*joystick_, button_name);
-
-        const auto ranges_cfg = boost_cfg["ranges"] ? boost_cfg["ranges"] : boost_cfg;
-        boost_command_ranges_[0] = parse_range(ranges_cfg, "lin_vel_x");
-        boost_command_ranges_[1] = parse_range(ranges_cfg, "lin_vel_y");
-        boost_command_ranges_[2] = parse_range(ranges_cfg, "ang_vel_z");
-        boost_enabled_ = true;
-
-        spdlog::info(
-            "Velocity command boost enabled: hold [{}] for "
-            "lin_vel_x=[{:.2f}, {:.2f}], lin_vel_y=[{:.2f}, {:.2f}], ang_vel_z=[{:.2f}, {:.2f}]",
-            button_name,
-            boost_command_ranges_[0][0], boost_command_ranges_[0][1],
-            boost_command_ranges_[1][0], boost_command_ranges_[1][1],
-            boost_command_ranges_[2][0], boost_command_ranges_[2][1]);
     }
 
     void configure_damping(const YAML::Node& fsm_cfg)
@@ -330,17 +322,19 @@ private:
             + ratio * (time_constants_[upper_index] - time_constants_[lower_index]);
     }
 
+    const char* command_source_ = "unavailable";
     bool enabled_ = false;
     bool has_command_ranges_ = false;
-    bool boost_enabled_ = false;
+    bool boost2_active_ = false;
     bool boost_active_ = false;
     float vx_ = 0.0f;
     float max_acceleration_ = std::numeric_limits<float>::infinity();
     float max_deceleration_ = std::numeric_limits<float>::infinity();
     unitree::common::UnitreeJoystick* joystick_ = nullptr;
-    const unitree::common::KeyBase* boost_button_ = nullptr;
+    std::function<bool(const unitree::common::UnitreeJoystick&)> boost_condition_, boost2_condition_;
     std::array<Range, 3> command_ranges_{};
     std::array<Range, 3> boost_command_ranges_{};
+    std::array<Range, 3> boost2_command_ranges_{};
     std::vector<float> command_{0.0f, 0.0f, 0.0f};
     std::array<float, 3> external_command_{0.0f, 0.0f, 0.0f};
     bool external_active_ = false;

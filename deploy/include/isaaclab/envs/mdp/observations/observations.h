@@ -105,7 +105,7 @@ REGISTER_OBSERVATION(last_action)
 
 REGISTER_OBSERVATION(velocity_commands)
 {
-    return env->velocity_command();
+    return env->record_velocity(env->velocity_command(), env->velocity_command_source());
 }
 
 REGISTER_OBSERVATION(gait_phase)

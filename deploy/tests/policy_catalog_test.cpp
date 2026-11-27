@@ -18,6 +18,21 @@ int main(int argc, char** argv) {
         assert(catalog["overlays"].empty());
         for (const auto& state : catalog["states"]) {
             const auto name = state["name"].get<std::string>();
+            if (name == "Passive") {
+                bool has_fix_stand = false;
+                bool has_vel_left = false;
+                for (const auto& transition : state["transitions"]) {
+                    const auto target = transition["target"].get<std::string>();
+                    if (target == "FixStand") has_fix_stand = true;
+                    if (target == "Velocity_Left") {
+                        assert(transition["expression"] == "start + left");
+                        has_vel_left = true;
+                    }
+                    assert(target != "Velocity_Up" && target != "Velocity_Down" && target != "Velocity_Right");
+                }
+                assert(has_fix_stand);
+                assert(has_vel_left);
+            }
             if (!policies.contains(name)) continue;
             assert(state["policy_name"] == "resolved-run");
             const auto configured = fsm[name]["policy_dir"];
