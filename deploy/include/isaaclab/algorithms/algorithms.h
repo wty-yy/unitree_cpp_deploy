@@ -12,6 +12,7 @@
 #include <limits>
 #include <mutex>
 #include <map>
+#include <optional>
 #include <unordered_map>
 #include <string>
 
@@ -28,6 +29,8 @@ public:
     virtual void warmup(int /*iterations*/ = 2) {}
     virtual std::vector<float> act(std::unordered_map<std::string, std::vector<float>> obs) = 0;
     virtual std::map<std::string, std::vector<float>> forward(std::unordered_map<std::string, std::vector<float>> obs) { return {}; }
+    virtual std::optional<std::string> model_metadata(const std::string& /*key*/) const { return std::nullopt; }
+    virtual std::optional<std::size_t> output_size(const std::string& /*name*/) const { return std::nullopt; }
     
     std::vector<float> get_action()
     {
@@ -88,6 +91,13 @@ public:
         for(size_t i = 0; i < num_outputs; i++) {
             auto name = session->GetOutputNameAllocated(i, allocator);
             output_names_strings.push_back(name.get());
+            const auto out_type = session->GetOutputTypeInfo(i);
+            const auto out_shape = out_type.GetTensorTypeAndShapeInfo().GetShape();
+            if (out_shape.size() == 2 && out_shape[1] > 0) {
+                output_sizes_[output_names_strings.back()] = static_cast<std::size_t>(out_shape[1]);
+            } else if (out_shape.size() == 1 && out_shape[0] > 0) {
+                output_sizes_[output_names_strings.back()] = static_cast<std::size_t>(out_shape[0]);
+            }
         }
         
         for(size_t i = 0; i < num_outputs; i++) {
@@ -110,6 +120,22 @@ public:
              output_shape = output_type.GetTensorTypeAndShapeInfo().GetShape();
              action.resize(output_shape[1]);
         }
+    }
+
+    std::optional<std::string> model_metadata(const std::string& key) const override
+    {
+        if (!session) return std::nullopt;
+        Ort::AllocatorWithDefaultOptions local_allocator;
+        const auto value = session->GetModelMetadata().LookupCustomMetadataMapAllocated(key.c_str(), local_allocator);
+        if (!value) return std::nullopt;
+        return std::string(value.get());
+    }
+
+    std::optional<std::size_t> output_size(const std::string& name) const override
+    {
+        const auto it = output_sizes_.find(name);
+        if (it == output_sizes_.end()) return std::nullopt;
+        return it->second;
     }
 
     std::vector<float> act(std::unordered_map<std::string, std::vector<float>> obs) override
@@ -257,6 +283,7 @@ private:
     std::vector<std::string> input_names_strings;
     std::vector<const char*> output_names;
     std::vector<std::string> output_names_strings;
+    std::unordered_map<std::string, std::size_t> output_sizes_;
 
     std::vector<std::vector<int64_t>> input_shapes;
     std::vector<int64_t> input_sizes;

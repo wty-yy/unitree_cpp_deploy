@@ -9,6 +9,7 @@
 #include "DataLogger.h"
 #include "utils/filters/joint_vector_filter.h"
 #include "utils/G1LoggingTelemetry.h"
+#include "utils/PolicySelectionPublisher.h"
 #include <atomic>
 #include <chrono>
 
@@ -48,6 +49,7 @@ public:
             const auto joint_id = static_cast<int>(env->robot->data.joint_ids_map[i]);
             lowcmd->msg_.motor_cmd()[joint_id].q() = filtered_action_[i];
         }
+        env->recording_active = true;
         // Start policy thread
         policy_thread_running = true;
         policy_thread = std::thread([this, enter_start]{
@@ -69,6 +71,7 @@ public:
             while (policy_thread_running)
             {
                 env->step();
+                if (policy_selection_) policy_selection_->publish(env->last_inference_results);
                 if (first_step)
                 {
                     first_step = false;
@@ -108,12 +111,15 @@ public:
         if (prewarm_thread_.joinable()) {
             prewarm_thread_.join();
         }
+        if (env) env->recording_active = false;
+        if (policy_selection_) policy_selection_->clear();
     }
 
 private:
     void start_logging();
 
     std::unique_ptr<isaaclab::ManagerBasedRLEnv> env;
+    std::unique_ptr<utils::PolicySelectionPublisher> policy_selection_;
     std::unique_ptr<DataLogger> logger;
     bool enable_logging = false;
     std::chrono::duration<double> logging_dt{0.02};

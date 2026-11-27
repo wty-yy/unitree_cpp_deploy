@@ -202,6 +202,8 @@ State_Mimic::State_Mimic(int state_mode, std::string state_string)
         articulation
     );
     env_->alg = std::make_unique<isaaclab::OrtRunner>((policy_dir / onnx_rel).string(), cfg);
+    robot_automation::MotionRecording::instance().policy(
+        getStateString(), policy_dir.string(), YAML::Dump(param::config), YAML::Dump(env_->cfg), (policy_dir / onnx_rel).string());
 
     const std::string finished_state = cfg["finished_transition"]
         ? cfg["finished_transition"].as<std::string>()

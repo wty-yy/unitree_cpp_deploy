@@ -107,66 +107,7 @@ REGISTER_OBSERVATION(last_action)
 
 REGISTER_OBSERVATION(velocity_commands)
 {
-    if (env->height_map && !env->height_map_ready) return std::vector<float>(3, 0.0f);
-    YAML::Node cfg;
-    if (env->external_velocity_enabled)
-    {
-        auto& bridge = robot_automation::ExternalVelocity::instance();
-        robot_automation::ExternalVelocity::Ranges ranges;
-        try {
-            cfg = env->velocity_command_ranges();
-            const std::array<const char*, 3> keys{"lin_vel_x", "lin_vel_y", "ang_vel_z"};
-            for (std::size_t i = 0; i < keys.size(); ++i) {
-                const auto axis = cfg[keys[i]];
-                if (!axis.IsSequence() || axis.size() != 2) {
-                    bridge.invalidate_ranges();
-                    return std::vector<float>(3, 0.0f);
-                }
-                ranges[i] = {axis[0].as<double>(), axis[1].as<double>()};
-            }
-        } catch (const YAML::Exception&) {
-            bridge.invalidate_ranges();
-            return std::vector<float>(3, 0.0f);
-        }
-        if (!bridge.set_ranges(ranges, env->boost_active()))
-            return std::vector<float>(3, 0.0f);
-        std::array<float, 3> external;
-        if (bridge.sample(external))
-            return std::vector<float>(external.begin(), external.end());
-    }
-    else
-    {
-        cfg = env->velocity_command_ranges();
-    }
-
-    std::vector<float> obs(3);
-
-    // Check if fixed command mode is active
-    if (env->fixed_command_enabled && env->fixed_command_active) {
-        obs[0] = env->fixed_lin_vel_x;
-        obs[1] = env->fixed_lin_vel_y;
-        obs[2] = env->fixed_ang_vel_z;
-        return obs;
-    }
-
-    auto & joystick = env->robot->data.joystick;
-
-    obs[0] = joystick->ly();
-    obs[1] = -joystick->lx();
-    obs[2] = -joystick->rx();
-
-    auto scale_func = [&cfg](std::vector<float>& obs, int idx, const std::string& key) {
-        if (obs[idx] > 0) {
-            obs[idx] *= cfg[key][1].as<float>();
-        } else {
-            obs[idx] *= -cfg[key][0].as<float>();
-        }
-    };
-    scale_func(obs, 0, "lin_vel_x");
-    scale_func(obs, 1, "lin_vel_y");
-    scale_func(obs, 2, "ang_vel_z");
-
-    return obs;
+    return env->record_velocity(env->velocity_command(), env->velocity_command_source());
 }
 
 REGISTER_OBSERVATION(step_phase)

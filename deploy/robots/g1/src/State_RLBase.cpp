@@ -100,6 +100,9 @@ State_RLBase::State_RLBase(int state_mode, std::string state_string)
         std::make_shared<unitree::BaseArticulation<LowState_t::SharedPtr>>(FSMState::lowstate),
         cfg
     );
+    env->recording_state = state_string;
+    robot_automation::MotionRecording::instance().policy(
+        state_string, policy_dir.string(), YAML::Dump(param::config), YAML::Dump(env->cfg));
     env->external_velocity_enabled = state_string == "Velocity_X" || state_string == "Velocity_A";
     const auto model_path = policy_dir / "exported" / "policy.onnx";
     if (env->cfg["policy_type"].as<std::string>("feedforward") == "recurrent_height_map") {
@@ -109,6 +112,25 @@ State_RLBase::State_RLBase(int state_mode, std::string state_string)
         spdlog::info("State_{}: paired height-map DDS; unavailable maps stop velocity commands", state_string);
     } else {
         env->alg = std::make_unique<isaaclab::OrtRunner>(model_path, cfg);
+    }
+
+    const auto router_config = model_path.parent_path() / "router.yaml";
+    const auto onnx_expert_order = env->alg->model_metadata("expert_order");
+    auto weights_dim = env->alg->output_size("expert_weights");
+    if (!weights_dim) weights_dim = env->alg->output_size("router_weights");
+    std::string expert_warning;
+    auto expert_resolution = utils::resolve_expert_order(
+        onnx_expert_order, router_config, weights_dim, &expert_warning);
+    if (!expert_warning.empty()) {
+        spdlog::warn("State_{}: {}", state_string, expert_warning);
+    }
+    if (!expert_resolution.names.empty()) {
+        env->recording_expert_names = expert_resolution.names;
+        robot_automation::MotionRecording::instance().policy_experts(
+            state_string, expert_resolution.names, expert_resolution.source);
+        policy_selection_ = std::make_unique<utils::PolicySelectionPublisher>(expert_resolution.names);
+        spdlog::info("State_{}: expert display enabled ({}, {} experts)",
+                     state_string, expert_resolution.source, expert_resolution.names.size());
     }
 
     const std::size_t dof = env->robot->data.joint_ids_map.size();
@@ -580,7 +602,15 @@ void State_RLBase::run()
 
     if (log_inference_outputs_)
     {
-        const auto weights_it = snapshot.inference_results.find("weights");
+        auto weights_it = snapshot.inference_results.find("expert_weights");
+        if (weights_it == snapshot.inference_results.end())
+        {
+            weights_it = snapshot.inference_results.find("router_weights");
+        }
+        if (weights_it == snapshot.inference_results.end())
+        {
+            weights_it = snapshot.inference_results.find("weights");
+        }
         if (weights_it != snapshot.inference_results.end())
         {
             logger->add("weight", weights_it->second);
@@ -595,7 +625,7 @@ void State_RLBase::run()
 
     if (log_commands_)
     {
-        logger->add("cmd_boost", env->boost_active() ? "1" : "0");
+        logger->add("cmd_boost", std::to_string(env->boost_level()));
         logger->add("cmd_ns_0", lowstate->joystick.ly());
         logger->add("cmd_ns_1", -lowstate->joystick.lx());
         logger->add("cmd_ns_2", -lowstate->joystick.rx());

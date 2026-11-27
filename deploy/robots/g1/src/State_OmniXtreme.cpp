@@ -364,6 +364,9 @@ void State_OmniXtreme::load_policy_and_env(const YAML::Node& cfg)
     const auto base_model_path = (policy_dir_ / base_model_rel).string();
     const auto residual_model_path = (policy_dir_ / residual_model_rel).string();
     const auto fk_model_path = (policy_dir_ / fk_model_rel).string();
+    robot_automation::MotionRecording::instance().policy(
+        getStateString(), policy_dir_.string(), YAML::Dump(param::config), YAML::Dump(deploy_cfg),
+        base_model_path, {residual_model_path, fk_model_path});
 
     spdlog::info("State_OmniXtreme: loading base model {}", base_model_path);
     auto t0 = clock::now();

@@ -22,6 +22,13 @@ FSM:
     Velocity_A:
       id: 8
       type: RLBase
+    Velocity_B:
+      id: 9
+      type: RLBase
+
+  # Run a target policy for this many control frames before handing over control;
+  # the previous state keeps driving meanwhile. 0 restores an immediate switch.
+  switch_prewarm_frames: 5
 
   overlay:
     OverlayBeyondMimic:
@@ -56,6 +63,7 @@ FSM:
       Velocity_Y: RB + Y.on_pressed
       Velocity_X: RB + X.on_pressed
       Velocity_A: RB + A.on_pressed
+      Velocity_B: RB + B.on_pressed
       BFM_goal: RT + Y.on_pressed
       # OmniXtreme: RT + X.on_pressed
     kp: [
@@ -87,39 +95,61 @@ FSM:
       Passive: LT + B.on_pressed
       Velocity_X: RB + X.on_pressed
       Velocity_A: RB + A.on_pressed
+      Velocity_B: RB + B.on_pressed
       BFM_goal: RT + Y.on_pressed
       # OmniXtreme: RT + X.on_pressed
-    policy_dir: ../../../logs/g1/g1_rl_lab/mixed/v0.1.5.post2_15.5k
+    policy_dir: ../../../logs/g1/g1_rl_lab/skill-moe/2026-11-20_20-27-18_skill_moe_climb_post10_heading30_finetune_std05_max05_seed42_20261120_010510
+    onnx_tensorrt: true
 
   Velocity_X:
     transitions:
       Passive: LT + B.on_pressed
       Velocity_Y: RB + Y.on_pressed
       Velocity_A: RB + A.on_pressed
+      Velocity_B: RB + B.on_pressed
       BFM_goal: RT + Y.on_pressed
       # OmniXtreme: RT + X.on_pressed
-    policy_dir: ../../../logs/g1/g1_rl_lab/mixed/v0.1.5.post1_29k
+    policy_dir: ../../../logs/g1/g1_rl_lab/mixed/v0.2.6.post2_30k
+    onnx_tensorrt: true
     boost_button: RT  # Hold to use commands.base_velocity.boost.ranges.
-    logging: false
+    logging: true
     logging_dt: 0.02
-    logging_options:
-      obs_terms: true
-      obs: true
-      action_raw: true
-      action_q_des: true
-      robot_state: true
-      commands: true
-      inference_outputs: true
 
   Velocity_A:
     transitions:
       Passive: LT + B.on_pressed
       Velocity_Y: RB + Y.on_pressed
       Velocity_X: RB + X.on_pressed
+      Velocity_B: RB + B.on_pressed
       BFM_goal: RT + Y.on_pressed
       # OmniXtreme: RT + X.on_pressed
-    policy_dir: ../../../logs/g1/g1_rl_lab/mixed/v0.1.5.post1_40k
-    enable_bad_orientation_check: false
+    # policy_dir: ../../../logs/g1/g1_rl_lab/stairs-inherit/2026-11-15_10-29-55_net_v0.3.1_F_C_M_stairs_recontact0.5_finetune_seed42_20261115_00245
+    policy_dir: ../../../logs/g1/g1_rl_lab/skill-moe/2026-11-24_10-20-15_skill_moe_v0.3_11-11stairs
+    onnx_tensorrt: true
+    # enable_bad_orientation_check: false
+
+  Velocity_B:
+    transitions:
+      Passive: LT + B.on_pressed
+      Velocity_Y: RB + Y.on_pressed
+      Velocity_X: RB + X.on_pressed
+      Velocity_A: RB + A.on_pressed
+      BFM_goal: RT + Y.on_pressed
+      # OmniXtreme: RT + X.on_pressed
+    policy_dir: ../../../logs/g1/g1_rl_lab/skill-moe/2026-11-25_21-49-39_g1_4skill_ours_mhmc_fine_v1_5k_seed42_20261125_2149
+    onnx_tensorrt: true
+    logging: true
+    logging_dt: 0.02
+    logging_options:
+      obs: false
+      obs_terms: false
+      action_raw: false
+      action_q_des: false
+      lowcmd: false
+      torso_imu: false
+      robot_state: true
+      commands: true
+      inference_outputs: true
 
   BFM_goal:
     transitions: 
@@ -127,14 +157,14 @@ FSM:
       Velocity_Y: RB + Y.on_pressed
       Velocity_X: RB + X.on_pressed
       Velocity_A: RB + A.on_pressed
+      Velocity_B: RB + B.on_pressed
       # OmniXtreme: RT + X.on_pressed
     policy_dir: ../../../logs/g1/bfm/official
     verbose_runtime_log: false
     deploy_yaml: param/deploy.yaml
     onnx_model: exported/FBcprAuxModel.onnx
-    onnx_tensorrt: false
-    onnx_cuda: true
-    onnx_cuda_device: 0
+    onnx_tensorrt: true
+    # onnx_tensorrt: true
     joint_filters:
       q_target:
         enabled: true
@@ -166,6 +196,7 @@ FSM:
       # Velocity_Y: RB + Y.on_pressed
       # Velocity_X: RB + X.on_pressed
       # Velocity_A: RB + A.on_pressed
+      # Velocity_B: RB + B.on_pressed
       # BFM_goal: RT + Y.on_pressed
     # policy_dir: ../../../logs/g1/omnixtreme/official
     # deploy_yaml: params/deploy.yaml
@@ -236,6 +267,7 @@ FSM:
       Velocity_Y: RB + Y.on_pressed
       Velocity_X: RB + X.on_pressed
       Velocity_A: RB + A.on_pressed
+      Velocity_B: RB + B.on_pressed
       BFM_goal: RT + Y.on_pressed
       # OmniXtreme: RT + X.on_pressed
     fps: 50  # Motion file fps
@@ -248,6 +280,7 @@ FSM:
     # policy_dir: ../../../logs/g1/beyondmimic/dailylife_7.3w_20260504
     # policy_dir: ../../../logs/g1/beyondmimic/dailylife_walk_v2
     policy_dir: ../../../logs/g1/beyondmimic/crawl_v1
+    onnx_tensorrt: true
     deploy_yaml: param/deploy.yaml
     onnx_model: exported/policy.onnx
     time_start: null   # Start time [sec], null from the beginning

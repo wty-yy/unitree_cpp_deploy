@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "utils/MotionRecording.h"
+
 #include <eigen3/Eigen/Dense>
 #include <yaml-cpp/yaml.h>
 #include "isaaclab/manager/observation_manager.h"
@@ -10,7 +12,8 @@
 #include "isaaclab/envs/mdp/commands/motion_command.h"
 #include "isaaclab/assets/articulation/articulation.h"
 #include "isaaclab/algorithms/algorithms.h"
-#include "utils/VelocityCommandBoost.h"
+#include "utils/ExternalVelocity.h"
+#include "utils/VelocityCommandDamper.h"
 #include "utils/PolicyHeightMap.h"
 #include <iostream>
 #include <cstdint>
@@ -76,7 +79,7 @@ public:
 
         robot->update();
 
-        velocity_command_boost_.configure(this->cfg, fsm_cfg, robot->data.joystick);
+        velocity_command_damper_.configure(this->cfg, fsm_cfg, robot->data.joystick);
 
         if (cfg["height_map"]) {
             const auto map = cfg["height_map"];
@@ -105,6 +108,12 @@ public:
         step_frequency = 0.0f;
         step_phase_update_step = 0;
         robot->update();
+        velocity_command_damper_.reset();
+        velocity_command_damper_.update(
+            step_dt,
+            fixed_command_enabled && fixed_command_active,
+            {fixed_lin_vel_x, fixed_lin_vel_y, fixed_ang_vel_z});
+        update_external_velocity();
         if(robot->data.motion_loader) {
             robot->data.motion_loader->reset(robot->data);
         }
@@ -118,6 +127,11 @@ public:
     {
         episode_length += 1;
         robot->update();
+        velocity_command_damper_.update(
+            step_dt,
+            fixed_command_enabled && fixed_command_active,
+            {fixed_lin_vel_x, fixed_lin_vel_y, fixed_ang_vel_z});
+        update_external_velocity();
         if(robot->data.motion_loader) {
             robot->data.motion_loader->update(episode_length * step_dt);
         }
@@ -130,8 +144,17 @@ public:
             if (ready != height_map_ready) alg->reset();
             height_map_ready = ready;
         }
+        recording_command_valid = false;
         auto obs = observation_manager->compute();
         auto inference_results = alg->forward(obs);
+        if (recording_active && recording_command_valid) {
+            auto experts = robot_automation::MotionRecording::extract_expert_weights(
+                inference_results, recording_expert_names.size());
+            robot_automation::MotionRecording::instance().command(
+                recording_state, episode_length, recording_velocity, recording_source,
+                velocity_command_damper_.boost_level(), step_dt,
+                std::move(experts.weights), experts.selected_id);
+        }
 
         std::vector<float> action;
         if (inference_results.count("actions")) {
@@ -169,16 +192,72 @@ public:
         return last_policy_snapshot_.processed_action;
     }
 
-    bool boost_active() const
+    std::vector<float> record_velocity(std::vector<float> velocity, const std::string& source)
     {
-        return !(fixed_command_enabled && fixed_command_active) && velocity_command_boost_.active();
+        if (!recording_command_valid && velocity.size() == 3) {
+            std::copy(velocity.begin(), velocity.end(), recording_velocity.begin());
+            recording_source = source;
+            recording_command_valid = true;
+        }
+        return velocity;
     }
 
-    YAML::Node velocity_command_ranges() const
+    bool recording_active = false;
+    std::string recording_state;
+    std::vector<std::string> recording_expert_names;
+    bool recording_command_valid = false;
+    std::array<float, 3> recording_velocity{};
+    std::string recording_source;
+
+    const std::vector<float>& velocity_command() const
     {
-        return boost_active()
-            ? velocity_command_boost_.ranges()
-            : cfg["commands"]["base_velocity"]["ranges"];
+        static const std::vector<float> stopped(3, 0.0f);
+        if (height_map && !height_map_ready) return stopped;
+        return velocity_command_damper_.command();
+    }
+
+    std::string velocity_command_source() const
+    {
+        if (height_map && !height_map_ready) return "unavailable";
+        return velocity_command_damper_.command_source();
+    }
+
+    int boost_level() const
+    {
+        return velocity_command_damper_.boost_level();
+    }
+
+    bool boost_active() const
+    {
+        return velocity_command_damper_.boost_active();
+    }
+
+    void update_external_velocity()
+    {
+        auto& bridge = robot_automation::ExternalVelocity::instance();
+        if (!external_velocity_enabled)
+        {
+            velocity_command_damper_.clear_external_command();
+            return;
+        }
+        if (!velocity_command_damper_.has_command_ranges())
+        {
+            bridge.invalidate_ranges();
+            velocity_command_damper_.clear_external_command();
+            return;
+        }
+        const auto& active = velocity_command_damper_.active_ranges();
+        robot_automation::ExternalVelocity::Ranges ranges;
+        for (std::size_t i = 0; i < ranges.size(); ++i)
+            ranges[i] = {active[i][0], active[i][1]};
+        if (!bridge.set_ranges(ranges, velocity_command_damper_.boost_active()))
+        {
+            velocity_command_damper_.clear_external_command();
+            return;
+        }
+        std::array<float, 3> command{};
+        if (bridge.sample(command)) velocity_command_damper_.set_external_command(command);
+        else velocity_command_damper_.clear_external_command();
     }
 
     std::unique_ptr<utils::PolicyHeightMap> height_map;
@@ -214,7 +293,7 @@ public:
     std::chrono::steady_clock::time_point fixed_command_start_time;
 
 private:
-    utils::VelocityCommandBoost velocity_command_boost_;
+    utils::VelocityCommandDamper velocity_command_damper_;
     mutable std::mutex policy_snapshot_mutex_;
     PolicyLoggingSnapshot last_policy_snapshot_;
 };

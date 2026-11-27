@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## Unreleased
+
+1. Expose read-only policy-cycle command history, FSM events and loaded configuration/model identities for 50 Hz Automation recording (`MotionRecording.h`)
+2. Publish live multi-expert SkillMoE selection weights over the external velocity socket (`PolicySelectionPublisher.h`, `ExternalVelocity.h`, `policy_selection_test.cpp`)
+3. Add configurable velocity command damping and two-tier boost support (`VelocityCommandDamper.h`, `velocity_command_damper_test.cpp`)
+4. Add G1 4-skill SkillMoE `Velocity_B` state (`RB + B`) with TensorRT precompile/switch prewarm and lightweight 50 Hz CSV logging (`logging_options` excluding heavy `obs`/`lowcmd` vectors)
+5. Record resolved SkillMoE `expert_names` in `MotionRecording::info()` and per-step 50 Hz `expert_weights`/`selected_id` in `MotionRecording::command()` with bounded datagram batching
+
 ## 20261113 v0.7.3
 
 1. Add a TensorRT execution provider with a per-policy engine cache (`<policy_dir>/exported/trt_cache`) and CUDA fallback for RL, BFM, and mimic policies

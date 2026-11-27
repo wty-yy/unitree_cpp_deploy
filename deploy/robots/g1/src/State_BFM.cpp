@@ -267,6 +267,8 @@ void State_BFM::load_policy_and_env(const YAML::Node& cfg)
                              (onnx_path.parent_path() / "trt_cache").string());
 
     session_ = std::make_unique<Ort::Session>(ort_env_, onnx_path.string().c_str(), session_options_);
+    robot_automation::MotionRecording::instance().policy(
+        getStateString(), policy_dir.string(), YAML::Dump(param::config), YAML::Dump(deploy_cfg), onnx_path.string());
 
     auto input_name = session_->GetInputNameAllocated(0, allocator_);
     onnx_input_name_ = input_name.get();
