@@ -94,7 +94,10 @@ public:
 
     void update(const std::string& state, bool manual, bool robot_connected) {
         std::lock_guard<std::mutex> guard(mutex_);
-        MotionRecording::instance().state(state);
+        if (!motion_state_recorded_ || state != state_) {
+            motion_state_recorded_ = true;
+            MotionRecording::instance().state(state);
+        }
         if (state != state_) {
             clear("FSM changed to " + state);
             ranges_ = {};
@@ -217,6 +220,31 @@ public:
     }
 
     Json handle(const Json& request) {
+        // Read-only motion recording queries never touch ExternalVelocity state;
+        // dispatch them outside mutex_ so JSON serialization never blocks the 1000 Hz FSM loop.
+        if (request.is_object() && request.contains("type") && request["type"].is_string()) {
+            const std::string& type = request["type"].get_ref<const std::string&>();
+            if (type == "recording_info" || type == "recording_batch") {
+                Json response;
+                try {
+                    if (type == "recording_info") {
+                        response = {{"ok", true},
+                                    {"motion", MotionRecording::instance().info(
+                                                   request.value("state", std::string()))}};
+                    } else {
+                        response = {{"ok", true},
+                                    {"motion", MotionRecording::instance().batch(
+                                                   request.value("after", std::uint64_t(0)))}};
+                    }
+                } catch (const std::exception& exc) {
+                    response = {{"ok", false}, {"error", std::string("Invalid request: ") + exc.what()}};
+                }
+                response["owns_lease"] = false;
+                if (request.contains("request_id"))
+                    response["request_id"] = request["request_id"];
+                return response;
+            }
+        }
         std::lock_guard<std::mutex> guard(mutex_);
         Json response = handle_locked(request);
         response["owns_lease"] = armed_ && request.is_object() &&
@@ -231,10 +259,6 @@ private:
     Json handle_locked(const Json& request) {
         try {
             const std::string type = request.at("type").get<std::string>();
-            if (type == "recording_info")
-                return {{"ok", true}, {"motion", MotionRecording::instance().info(request.value("state", std::string()))}};
-            if (type == "recording_batch")
-                return {{"ok", true}, {"motion", MotionRecording::instance().batch(request.value("after", std::uint64_t(0)))}};
             if (type == "policy_catalog")
                 return {{"ok", !policy_catalog_.empty()}, {"policy_catalog", policy_catalog_}};
             if (type == "status") return status(true, "");
@@ -427,6 +451,7 @@ private:
     std::string state_ = "Initializing", owner_, reason_ = "Not armed", path_;
     std::string requested_state_, state_request_message_;
     bool state_request_pending_ = false, state_request_ok_ = true;
+    bool motion_state_recorded_ = false;
     std::vector<std::string> virtual_buttons_;
     bool virtual_has_axes_ = false, virtual_active_ = false;
     std::array<float, 4> virtual_axes_{0.0f, 0.0f, 0.0f, 0.0f};

@@ -7,6 +7,9 @@
 3. Add configurable velocity command damping and two-tier boost support (`VelocityCommandDamper.h`, `velocity_command_damper_test.cpp`)
 4. Add G1 4-skill SkillMoE `Velocity_B` state (`RB + B`) with TensorRT precompile/switch prewarm and lightweight 50 Hz CSV logging (`logging_options` excluding heavy `obs`/`lowcmd` vectors)
 5. Record resolved SkillMoE `expert_names` in `MotionRecording::info()` and per-step 50 Hz `expert_weights`/`selected_id` in `MotionRecording::command()` with bounded datagram batching
+6. Expose active ONNX Runtime execution providers and precision (`Algorithms`/`OrtRunner`), record policy runtime metadata in `MotionRecording::policy_runtime()`, and attach per-step `onnx_inference_ms`, `policy_step_ms`, and optional `height_map_ready` to `MotionRecording::command()` samples with standalone CTest coverage (`motion_recording_test.cpp`)
+7. Handle YAML `policy_dir: null` safely in `make_policy_catalog()` (`PolicyCatalog.h`) so disabled states with null `policy_dir` do not throw `YAML::TypedBadConversion` on startup
+8. Dispatch read-only `recording_info` and `recording_batch` queries outside `ExternalVelocity::mutex_`, skip redundant unchanged-state `MotionRecording::state()` locks in `ExternalVelocity::update()`, and enlarge the `MotionRecording` ring buffer from `512` to `2048` samples (`kMaxSamples`) with O(1) offset lookup and early 64-sample batch break (`ExternalVelocity.h`, `MotionRecording.h`, `motion_recording_test.cpp`)
 
 ## 20261113 v0.7.3
 

@@ -113,6 +113,11 @@ State_RLBase::State_RLBase(int state_mode, std::string state_string)
     } else {
         env->alg = std::make_unique<isaaclab::OrtRunner>(model_path, cfg);
     }
+    robot_automation::MotionRecording::instance().policy_runtime(
+        state_string,
+        env->alg->active_execution_providers(),
+        env->alg->precision(),
+        static_cast<bool>(env->height_map));
 
     const auto router_config = model_path.parent_path() / "router.yaml";
     const auto onnx_expert_order = env->alg->model_metadata("expert_order");

@@ -6,7 +6,7 @@
 int main(int argc, char** argv) {
     using namespace robot_automation;
     auto cfg = YAML::Load(R"(
-_: {Passive: {id: 1}, Walk: {id: 2, type: RLBase}, Missing: {id: 3}}
+_: {Passive: {id: 1}, Walk: {id: 2, type: RLBase}, Missing: {id: 3}, DisabledNull: {id: 4, type: RLBase}}
 Passive:
   transitions: {Walk: 'RB + X.on_pressed', NotRegistered: 'RT + X.on_pressed'}
 Walk:
@@ -14,17 +14,22 @@ Walk:
   transitions: {Passive: 'LT + B.on_pressed', Missing: 'RB + Y.on_pressed'}
 Missing:
   policy_dir: /models/missing
+DisabledNull:
+  policy_dir: null
 )");
     auto catalog = make_policy_catalog(cfg, {{"Walk", "/models/parent/actual-run"}},
-        {{"Missing", "model.onnx not found"}},
+        {{"Missing", "model.onnx not found"}, {"DisabledNull", "policy_dir is missing"}},
         {{{"target", "Walk"}, {"expression", "RT + A.on_pressed"}}});
-    assert(catalog["states"].size() == 3);
+    assert(catalog["states"].size() == 4);
     assert(catalog["states"][0]["transitions"].size() == 1);
     assert(catalog["states"][1]["policy_name"] == "actual-run");
     assert(catalog["states"][1]["configured_policy_dir"] == "/models/parent");
     assert(catalog["states"][2]["enabled"] == false);
     assert(catalog["states"][2]["reason"] == "model.onnx not found");
     assert(catalog["states"][2]["policy_dir"] == "");
+    assert(catalog["states"][3]["enabled"] == false);
+    assert(catalog["states"][3]["configured_policy_dir"] == "");
+    assert(catalog["states"][3]["policy_dir"] == "");
     assert(catalog["overlays"].size() == 1);
     auto& bridge = ExternalVelocity::instance();
     bridge.record_policy("Walk", "/models/parent/actual-run");
