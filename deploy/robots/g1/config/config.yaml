@@ -98,7 +98,7 @@ FSM:
       Velocity_B: RB + B.on_pressed
       BFM_goal: RT + Y.on_pressed
       # OmniXtreme: RT + X.on_pressed
-    policy_dir: ../../../logs/g1/g1_rl_lab/skill-moe/2026-11-20_20-27-18_skill_moe_climb_post10_heading30_finetune_std05_max05_seed42_20261120_010510
+    policy_dir: null
     onnx_tensorrt: true
 
   Velocity_X:
@@ -112,7 +112,7 @@ FSM:
     policy_dir: ../../../logs/g1/g1_rl_lab/mixed/v0.2.6.post2_30k
     onnx_tensorrt: true
     boost_button: RT  # Hold to use commands.base_velocity.boost.ranges.
-    logging: true
+    logging: false
     logging_dt: 0.02
 
   Velocity_A:
@@ -123,8 +123,7 @@ FSM:
       Velocity_B: RB + B.on_pressed
       BFM_goal: RT + Y.on_pressed
       # OmniXtreme: RT + X.on_pressed
-    # policy_dir: ../../../logs/g1/g1_rl_lab/stairs-inherit/2026-11-15_10-29-55_net_v0.3.1_F_C_M_stairs_recontact0.5_finetune_seed42_20261115_00245
-    policy_dir: ../../../logs/g1/g1_rl_lab/skill-moe/2026-11-24_10-20-15_skill_moe_v0.3_11-11stairs
+    policy_dir: null
     onnx_tensorrt: true
     # enable_bad_orientation_check: false
 
@@ -136,9 +135,9 @@ FSM:
       Velocity_A: RB + A.on_pressed
       BFM_goal: RT + Y.on_pressed
       # OmniXtreme: RT + X.on_pressed
-    policy_dir: ../../../logs/g1/g1_rl_lab/skill-moe/2026-11-25_21-49-39_g1_4skill_ours_mhmc_fine_v1_5k_seed42_20261125_2149
+    policy_dir: null
     onnx_tensorrt: true
-    logging: true
+    logging: false
     logging_dt: 0.02
     logging_options:
       obs: false
