@@ -139,16 +139,6 @@ FSM:
     onnx_tensorrt: true
     logging: false
     logging_dt: 0.02
-    logging_options:
-      obs: false
-      obs_terms: false
-      action_raw: false
-      action_q_des: false
-      lowcmd: false
-      torso_imu: false
-      robot_state: true
-      commands: true
-      inference_outputs: true
 
   BFM_goal:
     transitions: 
