@@ -215,6 +215,36 @@ The existing `logging: {enabled: true, dt: 0.02}` format remains supported. The 
 
 `onnx_inference_ms` measures only `Ort::Session::Run`, excluding observations, input preparation and output copying. `inference_seq` identifies the policy evaluation; faster logging may repeat a result and slower logging may skip results. Observation/action/timing fields come from one policy-thread snapshot. Motor fields use `joint_ids_map` order; foot forces retain SDK foot order. Temperature and LowCmd configuration changes are stored as events. `lowcmd_q` records the published `rt/lowcmd` message, with validity and reception age; missing data is NaN. `action_q_des` optionally records the processed policy target. These options do not enable logging on other FSM states.
 
+### Simulation log replay & closed-loop analysis skill
+
+[skills/close-loop-analysis-mujoco](skills/close-loop-analysis-mujoco/) provides an interactive Rerun replay viewer and a video-free 50 Hz closed-loop diagnostic bundle pipeline for MuJoCo simulation logs (`run_data_*`). It uses the sibling `../unitree_mujoco_go2` repo (override via `UNITREE_MUJOCO_GO2_ROOT`) and a Python environment with `rerun-sdk` (override via `RERUN_PYTHON`, auto-detected from `../robot_automation/.env/bin/python` by default).
+
+![Go2 MuJoCo simulation log interactive Rerun replay](asset/figures/sim_replay_rerun.jpg)
+
+Use the unified launcher [run.sh](skills/close-loop-analysis-mujoco/run.sh) for replay, log scanning, and bundle extraction:
+
+```bash
+# List recent simulation logs
+./skills/close-loop-analysis-mujoco/run.sh --list
+
+# Replay the latest simulation log (supports opening multiple independent Rerun windows)
+./skills/close-loop-analysis-mujoco/run.sh --replay
+
+# Replay a specific log slice, light 3D background, or browser web viewer
+./skills/close-loop-analysis-mujoco/run.sh --replay logs/go2/.../run_data_<timestamp> --slice-start 10 --slice-end 35
+./skills/close-loop-analysis-mujoco/run.sh --replay --bg light
+./skills/close-loop-analysis-mujoco/run.sh --replay --web --web-port 9092
+
+# Replay an extracted closed-loop bundle clip
+./skills/close-loop-analysis-mujoco/run.sh --replay debug_data/<bundle>/<clip_id>
+
+# Scan summary metrics or extract a video-free 50 Hz diagnostic bundle
+./skills/close-loop-analysis-mujoco/run.sh --scan
+./skills/close-loop-analysis-mujoco/run.sh --extract --log logs/go2/.../run_data_<timestamp> --out-dir debug_data/<bundle>
+```
+
+The viewer includes four 3D tabs (`3D Follow`, `3D Free`, `3D Collision & Contacts`, `3D Heightmap · Policy vs Truth`), 2D policy heightmap & error heatmaps, and synchronized velocity tracking, SkillMoE expert weights, 4-foot clearance/contact, non-foot collision, and joint torque plots. Generated `.rrd` caches are stored in git-ignored `debug_data/rerun_cache/` and reused automatically when inputs are unchanged (pass `--rebuild` to regenerate). See [SKILL.md](skills/close-loop-analysis-mujoco/SKILL.md) for the full closed-loop handoff workflow.
+
 ## 📄 License
 
 Project-owned code uses the [MIT license](LICENSE). Apache 2.0 terms for Unitree-derived code are in the [Unitree RL Lab license](docs/licenses/unitree-rl-lab-license.txt).

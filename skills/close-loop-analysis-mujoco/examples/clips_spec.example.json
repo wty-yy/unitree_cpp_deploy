@@ -1,0 +1,30 @@
+{
+  "title": "Unitree Go2 MuJoCo Simulation Issue Slices (Example)",
+  "description": "Video-free lossless 50 Hz State_RLBase telemetry, MuJoCo offline replay FK/clearance/contact, policy vs ground-truth heightmaps, and self-contained sim_context bundles.",
+  "clips": [
+    {
+      "issue_number": 1,
+      "clip_id": "issue01_stairs_climb_window",
+      "category": "policy",
+      "log_path": "/home/yy/Coding/robotics/unitree_cpp_deploy_go2/logs/go2/go2_rl_lab/skill_moe/2026-12-15_13-37-18_v0.3.post10_p7real_cache005_skill5_stones_finetune_gpu6/logs/run_data_2026-12-16_14-00-00",
+      "scene_xml": null,
+      "slice_start_s": 10.0,
+      "slice_end_s": 35.0,
+      "core_start_s": 13.0,
+      "core_end_s": 32.0,
+      "notes": "Factual description of observed Go2 behavior, terrain region, and timestamps (scene auto-resolved from sim_context)."
+    },
+    {
+      "issue_number": 2,
+      "clip_id": "issue02_legacy_log_explicit_scene",
+      "category": "policy",
+      "log_path": "/home/yy/Coding/robotics/unitree_cpp_deploy_go2/logs/go2/go2_rl_lab/skill_moe/2026-12-07_06-33-39_getup_calfv2_roll45_skill2_mixed_getup_finetune_gpu7/logs/run_data_2026-12-07_18-04-42",
+      "scene_xml": "flat.xml",
+      "slice_start_s": null,
+      "slice_end_s": null,
+      "core_start_s": 5.0,
+      "core_end_s": 25.0,
+      "notes": "Example showing explicit scene_xml override for an older log recorded before automatic rt/go2/sim_context capture."
+    }
+  ]
+}
