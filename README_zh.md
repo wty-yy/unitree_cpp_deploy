@@ -217,33 +217,15 @@ logging_options:
 
 ### 仿真日志回放与闭环分析 Skill
 
-[skills/close-loop-analysis-mujoco](skills/close-loop-analysis-mujoco/) 提供面向 MuJoCo 仿真日志（`run_data_*`）的本地 Rerun 交互式回放与无视频 50 Hz 闭环诊断打包工具，依赖同级目录下的 `../unitree_mujoco_go2`（可通过 `UNITREE_MUJOCO_GO2_ROOT` 覆盖）与已安装 `rerun-sdk` 的 Python 环境（可通过 `RERUN_PYTHON` 指定，默认自动探测同级 `../robot_automation/.env/bin/python`）。
+[skills/close-loop-analysis-mujoco](skills/close-loop-analysis-mujoco/) 提供面向 MuJoCo 仿真日志（`run_data_*`）的本地 Rerun 交互式回放与无视频 50 Hz 闭环诊断打包工具，依赖同级目录 `../unitree_mujoco_go2`（可通过 `UNITREE_MUJOCO_GO2_ROOT` 覆盖）与已安装 `rerun-sdk` 的 Python 环境（可通过 `RERUN_PYTHON` 指定，默认自动探测 `../robot_automation/.env/bin/python`）。
 
 ![Go2 MuJoCo 仿真日志 Rerun 交互回放界面](asset/figures/sim_replay_rerun.jpg)
 
-通过统一入口脚本 [run.sh](skills/close-loop-analysis-mujoco/run.sh) 启动回放、扫描或闭环打包：
-
 ```bash
-# 查看最近录制的仿真日志列表
-./skills/close-loop-analysis-mujoco/run.sh --list
-
-# 一键回放最新一条仿真日志（支持连续多次运行，同时打开多个独立 Rerun 窗口）
-./skills/close-loop-analysis-mujoco/run.sh --replay
-
-# 回放指定日志目录/切片/亮色 3D 背景，或使用浏览器网页回放
-./skills/close-loop-analysis-mujoco/run.sh --replay logs/go2/.../run_data_<时间戳> --slice-start 10 --slice-end 35
-./skills/close-loop-analysis-mujoco/run.sh --replay --bg light
-./skills/close-loop-analysis-mujoco/run.sh --replay --web --web-port 9092
-
-# 回放已提取的闭环诊断 clip 目录
-./skills/close-loop-analysis-mujoco/run.sh --replay debug_data/<bundle>/<clip_id>
-
-# 快速扫描日志指标，或提取无视频 50 Hz 闭环诊断包并上传训练服务器
-./skills/close-loop-analysis-mujoco/run.sh --scan
-./skills/close-loop-analysis-mujoco/run.sh --extract --log logs/go2/.../run_data_<时间戳> --out-dir debug_data/<bundle>
+./skills/close-loop-analysis-mujoco/run.sh --replay <log_or_clip_path>
 ```
 
-回放界面内置 `3D Follow`、`3D Free`、`3D Collision & Contacts`、`3D Heightmap · Policy vs Truth` 四个 3D 视口标签页，以及 2D 高度图/误差图和同步的速度跟踪、SkillMoE 专家权重、4 足离地间隙、非足端碰撞与关节力矩曲线。生成的 `.rrd` 缓存默认保存在已 git-ignored 的 `debug_data/rerun_cache/` 下，同参数二次打开自动秒开缓存（加 `--rebuild` 可强制重建）。完整工作流与打包规范见 [SKILL.md](skills/close-loop-analysis-mujoco/SKILL.md)。
+生成的 `.rrd` 缓存默认保存在已 git-ignored 的 `debug_data/rerun_cache/` 下，支持同时打开多个独立 Rerun 窗口对比；更多参数与闭环打包流程见 [SKILL.md](skills/close-loop-analysis-mujoco/SKILL.md)。
 
 ## 📄 许可证
 

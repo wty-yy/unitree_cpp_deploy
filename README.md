@@ -221,29 +221,11 @@ The existing `logging: {enabled: true, dt: 0.02}` format remains supported. The 
 
 ![Go2 MuJoCo simulation log interactive Rerun replay](asset/figures/sim_replay_rerun.jpg)
 
-Use the unified launcher [run.sh](skills/close-loop-analysis-mujoco/run.sh) for replay, log scanning, and bundle extraction:
-
 ```bash
-# List recent simulation logs
-./skills/close-loop-analysis-mujoco/run.sh --list
-
-# Replay the latest simulation log (supports opening multiple independent Rerun windows)
-./skills/close-loop-analysis-mujoco/run.sh --replay
-
-# Replay a specific log slice, light 3D background, or browser web viewer
-./skills/close-loop-analysis-mujoco/run.sh --replay logs/go2/.../run_data_<timestamp> --slice-start 10 --slice-end 35
-./skills/close-loop-analysis-mujoco/run.sh --replay --bg light
-./skills/close-loop-analysis-mujoco/run.sh --replay --web --web-port 9092
-
-# Replay an extracted closed-loop bundle clip
-./skills/close-loop-analysis-mujoco/run.sh --replay debug_data/<bundle>/<clip_id>
-
-# Scan summary metrics or extract a video-free 50 Hz diagnostic bundle
-./skills/close-loop-analysis-mujoco/run.sh --scan
-./skills/close-loop-analysis-mujoco/run.sh --extract --log logs/go2/.../run_data_<timestamp> --out-dir debug_data/<bundle>
+./skills/close-loop-analysis-mujoco/run.sh --replay <log_or_clip_path>
 ```
 
-The viewer includes four 3D tabs (`3D Follow`, `3D Free`, `3D Collision & Contacts`, `3D Heightmap · Policy vs Truth`), 2D policy heightmap & error heatmaps, and synchronized velocity tracking, SkillMoE expert weights, 4-foot clearance/contact, non-foot collision, and joint torque plots. Generated `.rrd` caches are stored in git-ignored `debug_data/rerun_cache/` and reused automatically when inputs are unchanged (pass `--rebuild` to regenerate). See [SKILL.md](skills/close-loop-analysis-mujoco/SKILL.md) for the full closed-loop handoff workflow.
+Generated `.rrd` caches are saved under git-ignored `debug_data/rerun_cache/` and multiple independent Rerun windows can be opened side by side. See [SKILL.md](skills/close-loop-analysis-mujoco/SKILL.md) for additional options and the full closed-loop handoff workflow.
 
 ## 📄 License
 
