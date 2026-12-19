@@ -178,7 +178,7 @@ Set `bad_orientation_check: false` in a recovery model's `params/deploy.yaml` to
 
 | Configuration | Usage |
 |---|---|
-| `velocity_command_damping` | Smooth longitudinal commands with `vx.speed_points` and `vx.time_constants`; set `vx.max_acceleration` and `vx.max_deceleration` to limit acceleration and deceleration. |
+| `velocity_command_damping` | Enabled by default on all RL states (`vx.max_acceleration: 2.0` when `target > 1.5 m/s`, `vx.max_deceleration: 2.7` while `vx > 1.8 m/s`). Override per state or set `enabled: false` / `false` to disable. |
 | `logging` | Set `dt` to the sampling interval in seconds. CSV files are saved in the policy directory's `logs/` folder. |
 | `fixed_command` | Set `lin_vel_x`, `lin_vel_y`, `ang_vel_z`, and `duration` (seconds), then press `L2 + Y` to start or stop the preset command. |
 | `joint_pos_udp` | Set the receiver's `host` and `port`, and the sending interval `dt` (seconds), to stream the 12 measured joint positions. See [udp_test.py](scripts/udp_test.py) for a receiver example. |
@@ -207,13 +207,14 @@ logging_options:
   commands: true
   inference_outputs: true
   lowcmd: true
+  sportmodestate: true
   obs_terms: false
   action_q_des: false
 ```
 
 The existing `logging: {enabled: true, dt: 0.02}` format remains supported. The default interval is the policy control period. Recordings start only when the state is entered and are reused on re-entry. Each recording has its own `{policy_dir}/logs/run_data_<timestamp>/` directory with CSV, `.metadata.json`, and `.events.jsonl` files; CSV rows are flushed immediately.
 
-`onnx_inference_ms` measures only `Ort::Session::Run`, excluding observations, input preparation and output copying. `inference_seq` identifies the policy evaluation; faster logging may repeat a result and slower logging may skip results. Observation/action/timing fields come from one policy-thread snapshot. Motor fields use `joint_ids_map` order; foot forces retain SDK foot order. Temperature and LowCmd configuration changes are stored as events. `lowcmd_q` records the published `rt/lowcmd` message, with validity and reception age; missing data is NaN. `action_q_des` optionally records the processed policy target. These options do not enable logging on other FSM states.
+`onnx_inference_ms` measures only `Ort::Session::Run`, excluding observations, input preparation and output copying. `inference_seq` identifies the policy evaluation; faster logging may repeat a result and slower logging may skip results. Observation/action/timing fields come from one policy-thread snapshot. Motor fields use `joint_ids_map` order; foot forces retain SDK foot order. Temperature and LowCmd configuration changes are stored as events. `lowcmd_q` records the published `rt/lowcmd` message, with validity and reception age; missing data is NaN. `sportmodestate` (enabled by default) passively subscribes to `rt/sportmodestate` and records world-frame `base_pos_0..2` (`[x, y, z]`, metres) and `base_vel_0..2` (`[vx, vy, vz]`, m/s) with validity (`sportmodestate_valid`), reception age (`sportmodestate_age_ms`), and sequence counter (`sportmodestate_seq`); in MuJoCo these match the `imu` site ground truth, and when unavailable (e.g. real robot low-level mode) they are NaN. `action_q_des` optionally records the processed policy target. These options do not enable logging on other FSM states.
 
 ### Simulation log replay & closed-loop analysis skill
 

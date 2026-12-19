@@ -102,11 +102,13 @@ public:
     {
         last_obs = std::move(obs);
         ++forward_count;
+        last_onnx_inference_ms_ = next_inference_ms;
         return {{"actions", next_action}};
     }
 
     int reset_count = 0;
     int forward_count = 0;
+    double next_inference_ms = 1.2345;
     std::vector<float> next_action = std::vector<float>(12, 0.0f);
     std::unordered_map<std::string, std::vector<float>> last_obs;
 };
@@ -205,6 +207,15 @@ void test_joint_action_reset_raw_action_preservation_and_reentry()
     env.reset();
 
     // Step 1 with extreme raw actions (would produce out-of-range q_des).
+    auto& recorder = robot_automation::MotionRecording::instance();
+    std::uint64_t rec_cursor = 0;
+    while (true) {
+        const auto drain = recorder.batch(rec_cursor);
+        rec_cursor = drain["cursor"].get<std::uint64_t>();
+        if (!drain["more"].get<bool>()) break;
+    }
+    env.recording_state = "Velocity_Test";
+    env.recording_active = true;
     alg->next_action = std::vector<float>{
         10.0f, -12.0f, -8.0f,   // FL: hip=2.6 (clip), thigh=-2.2 (clip), calf=-3.5 (clip)
         -10.0f, 16.0f, 6.0f,    // FR: hip=-2.6 (clip), thigh=4.8 (clip), calf=0.0 (clip)
@@ -212,6 +223,15 @@ void test_joint_action_reset_raw_action_preservation_and_reentry()
         0.0f, 12.0f, -2.0f      // RR: thigh=4.0 (rear ok), calf=-2.0 (ok)
     };
     env.step();
+    const auto rec_batch = recorder.batch(rec_cursor);
+    require(rec_batch["samples"].size() == 1, "Expected 1 MotionRecording command sample from env.step()");
+    const auto& rec_sample = rec_batch["samples"][0];
+    near(rec_sample["onnx_inference_ms"].get<double>(), 1.235, 1e-6, "MotionRecording onnx_inference_ms");
+    require(rec_sample.contains("policy_step_ms") && rec_sample["policy_step_ms"].get<double>() >= 0.0,
+            "MotionRecording policy_step_ms must be recorded as non-negative ms");
+    require(!rec_sample.contains("height_map_ready"),
+            "MotionRecording must omit height_map_ready when height_map is not configured");
+    env.recording_active = false;
 
     // Clip a copy of processed_actions just like State_RLBase does.
     auto published_target = env.action_manager->processed_actions();

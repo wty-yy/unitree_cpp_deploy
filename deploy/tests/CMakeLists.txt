@@ -43,6 +43,12 @@ if(unitree_sdk2_FOUND)
   target_compile_options(policy_selection_test PRIVATE -UNDEBUG)
   target_link_libraries(policy_selection_test PRIVATE unitree_sdk2 yaml-cpp Threads::Threads)
   add_test(NAME policy_selection COMMAND policy_selection_test)
+
+  add_executable(go2_logging_telemetry_test go2_logging_telemetry_test.cpp)
+  target_include_directories(go2_logging_telemetry_test PRIVATE ../include ../thirdparty)
+  target_compile_options(go2_logging_telemetry_test PRIVATE -UNDEBUG)
+  target_link_libraries(go2_logging_telemetry_test PRIVATE unitree_sdk2 Threads::Threads)
+  add_test(NAME go2_logging_telemetry COMMAND go2_logging_telemetry_test)
 endif()
 
 # Optional ONNX integration checks; fixture generation requires Python's onnx package.

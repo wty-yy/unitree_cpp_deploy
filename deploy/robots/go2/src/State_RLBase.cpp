@@ -11,6 +11,7 @@
 #include <limits>
 #include <sstream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -62,6 +63,31 @@ struct JointPosUdpState
 };
 
 std::unordered_map<int, JointPosUdpState> joint_pos_udp_states;
+std::unordered_map<int, std::uint64_t> last_sim_context_sequences;
+
+bool apply_sim_context_metadata(nlohmann::json& metadata, const std::string& sim_context_json)
+{
+    if (sim_context_json.empty())
+    {
+        return false;
+    }
+    try
+    {
+        auto parsed = nlohmann::json::parse(sim_context_json);
+        if (!parsed.is_object())
+        {
+            return false;
+        }
+        metadata["sim_context"] = std::move(parsed);
+        metadata["sim_context_received"] = true;
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        spdlog::warn("State_RLBase: failed to parse rt/go2/sim_context JSON: {}", e.what());
+        return false;
+    }
+}
 
 } // namespace
 
@@ -104,6 +130,11 @@ State_RLBase::State_RLBase(int state_mode, std::string state_string)
     env->external_velocity_enabled = state_string.rfind("Velocity_", 0) == 0;
     const auto model_path = policy_dir / "exported" / "policy.onnx";
     env->alg = std::make_unique<isaaclab::OrtRunner>(model_path, cfg);
+    robot_automation::MotionRecording::instance().policy_runtime(
+        state_string,
+        env->alg->active_execution_providers(),
+        env->alg->precision(),
+        static_cast<bool>(env->height_map));
     const auto router_config = model_path.parent_path() / "router.yaml";
     const auto onnx_expert_order = env->alg->model_metadata("expert_order");
     auto weights_dim = env->alg->output_size("expert_weights");
@@ -147,6 +178,7 @@ State_RLBase::State_RLBase(int state_mode, std::string state_string)
     log_commands_ = logging_option_enabled(cfg, "commands");
     log_inference_outputs_ = logging_option_enabled(cfg, "inference_outputs");
     log_lowcmd_ = logging_option_enabled(cfg, "lowcmd");
+    log_sportmodestate_ = logging_option_enabled(cfg, "sportmodestate");
 
     if (enable_logging)
     {
@@ -175,11 +207,17 @@ State_RLBase::State_RLBase(int state_mode, std::string state_string)
             {"onnx_inference_ms", "Wall-clock milliseconds for Ort::Session::Run only; excludes observation computation, tensor preparation and output copying"},
             {"inference_seq", "Inference counter across state re-entry; sampled log rows may repeat or skip inference results"},
             {"lowcmd_topic", "rt/lowcmd"},
+            {"sportmodestate_topic", "rt/sportmodestate"},
+            {"sim_context_topic", "rt/go2/sim_context"},
+            {"sim_context_received", false},
+            {"sim_context", nullptr},
             {"quaternion_order", "wxyz"},
             {"angle_units", "rad"},
             {"lowcmd_config_id", "References kind=lowcmd in events_file; kp/kd/dq/tau/mode are recorded initially and on change"},
             {"temperature_id", "References kind=temperature in events_file; one sensor value per motor, in joint_ids_map order"},
             {"lowcmd_q", "Latest received published LowCmd, in joint_ids_map order; not the pending policy target"},
+            {"base_pos", "Latest received SportModeState position [x, y, z] in metres (world-frame imu site in MuJoCo; NaN when unavailable)"},
+            {"base_vel", "Latest received SportModeState linear velocity [vx, vy, vz] in m/s (world-frame imu site in MuJoCo; NaN when unavailable)"},
             {"telemetry_age_ms", "Elapsed steady-clock time since message reception; not a hardware timestamp"}
         };
     }
@@ -262,10 +300,7 @@ void State_RLBase::start_logging()
 
     const auto file_path = (logs_dir / filename).string();
     logger = std::make_unique<DataLogger>(file_path);
-    if (log_lowcmd_)
-    {
-        logging_telemetry_ = std::make_unique<Go2LoggingTelemetry>();
-    }
+    logging_telemetry_ = std::make_unique<Go2LoggingTelemetry>(log_lowcmd_, log_sportmodestate_);
     spdlog::info("State_{} logging enabled. Saving to {} at {:.4f}s", logging_metadata_["state"].get<std::string>(), file_path, logging_dt.count());
 
     start_time = std::chrono::steady_clock::now();
@@ -357,6 +392,26 @@ void State_RLBase::run()
         return;
     }
 
+    std::optional<Go2LoggingTelemetry::Snapshot> telemetry;
+    Go2LoggingTelemetry::Clock::time_point telemetry_now;
+    if (logging_telemetry_)
+    {
+        telemetry = logging_telemetry_->snapshot();
+        telemetry_now = Go2LoggingTelemetry::Clock::now();
+    }
+
+    bool sim_context_updated = false;
+    if (telemetry && telemetry->sim_context_sequence > 0 &&
+        !logging_metadata_.value("sim_context_received", false))
+    {
+        auto& last_seq = last_sim_context_sequences[getState()];
+        if (telemetry->sim_context_sequence != last_seq)
+        {
+            last_seq = telemetry->sim_context_sequence;
+            sim_context_updated = apply_sim_context_metadata(logging_metadata_, telemetry->sim_context_json);
+        }
+    }
+
     if (!logging_metadata_written_)
     {
         logging_metadata_["observation_terms"] = nlohmann::json::array();
@@ -370,6 +425,10 @@ void State_RLBase::run()
         logging_metadata_["observation_history_order"] = "oldest first";
         logger->write_metadata(logging_metadata_);
         logging_metadata_written_ = true;
+    }
+    else if (sim_context_updated)
+    {
+        logger->write_metadata(logging_metadata_);
     }
 
     last_log_time = now;
@@ -485,27 +544,26 @@ void State_RLBase::run()
         logger->add("foot_contact", foot_contact);
     }
 
-    if (logging_telemetry_)
+    if (telemetry)
     {
-        const auto telemetry = logging_telemetry_->snapshot();
-        const auto received_now = std::chrono::steady_clock::now();
+        const auto& received_now = telemetry_now;
         const float missing = std::numeric_limits<float>::quiet_NaN();
         if (log_lowcmd_)
         {
-            const float age = telemetry.lowcmd_sequence
-                ? std::chrono::duration<float, std::milli>(received_now - telemetry.lowcmd_received).count() : missing;
-            logger->add("lowcmd_valid", telemetry.lowcmd_sequence && age <= 100.0f ? "1" : "0");
+            const float age = telemetry->lowcmd_sequence
+                ? std::chrono::duration<float, std::milli>(received_now - telemetry->lowcmd_received).count() : missing;
+            logger->add("lowcmd_valid", telemetry->lowcmd_sequence && age <= 100.0f ? "1" : "0");
             logger->add("lowcmd_age_ms", age);
-            logger->add("lowcmd_seq", std::to_string(telemetry.lowcmd_sequence));
+            logger->add("lowcmd_seq", std::to_string(telemetry->lowcmd_sequence));
             std::vector<float> q(env->robot->data.joint_ids_map.size(), missing);
             std::string configuration_id = "-1";
-            if (telemetry.lowcmd_sequence)
+            if (telemetry->lowcmd_sequence)
             {
                 std::vector<float> kp, kd, dq, tau;
                 std::vector<int> mode;
                 for (std::size_t i = 0; i < q.size(); ++i)
                 {
-                    const auto& motor = telemetry.lowcmd.motor_cmd()[static_cast<int>(env->robot->data.joint_ids_map[i])];
+                    const auto& motor = telemetry->lowcmd.motor_cmd()[static_cast<int>(env->robot->data.joint_ids_map[i])];
                     q[i] = motor.q();
                     kp.push_back(motor.kp());
                     kd.push_back(motor.kd());
@@ -515,11 +573,31 @@ void State_RLBase::run()
                 }
                 configuration_id = std::to_string(logger->record_configuration("lowcmd", {
                     {"kp", kp}, {"kd", kd}, {"dq", dq}, {"tau", tau}, {"motor_mode", mode},
-                    {"level_flag", telemetry.lowcmd.level_flag()}
+                    {"level_flag", telemetry->lowcmd.level_flag()}
                 }, time_since_start.count(), unix_time));
             }
             logger->add("lowcmd_q", q);
             logger->add("lowcmd_config_id", configuration_id);
+        }
+        if (log_sportmodestate_)
+        {
+            const float age = telemetry->sportmodestate_sequence
+                ? std::chrono::duration<float, std::milli>(received_now - telemetry->sportmodestate_received).count() : missing;
+            logger->add("sportmodestate_valid", telemetry->sportmodestate_sequence && age <= 100.0f ? "1" : "0");
+            logger->add("sportmodestate_age_ms", age);
+            logger->add("sportmodestate_seq", std::to_string(telemetry->sportmodestate_sequence));
+            std::vector<float> base_pos(3, missing);
+            std::vector<float> base_vel(3, missing);
+            if (telemetry->sportmodestate_sequence)
+            {
+                for (std::size_t i = 0; i < 3; ++i)
+                {
+                    base_pos[i] = telemetry->sportmodestate.position()[i];
+                    base_vel[i] = telemetry->sportmodestate.velocity()[i];
+                }
+            }
+            logger->add("base_pos", base_pos);
+            logger->add("base_vel", base_vel);
         }
     }
 

@@ -5,10 +5,19 @@ int main(int argc, char** argv)
 {
     assert(argc == 3);
     const auto dir = std::filesystem::path(argv[1]);
+    const std::string mode = argv[2];
     YAML::Node cfg;
-    cfg["onnx_tensorrt"] = std::string(argv[2]) == "tensorrt";
-    if (std::string(argv[2]) == "cuda") cfg["onnx_cuda"] = true;
+    if (mode != "default") {
+        cfg["onnx_tensorrt"] = mode == "tensorrt";
+        if (mode == "cuda") cfg["onnx_cuda"] = true;
+    }
     isaaclab::OrtRunner runner((dir / "recurrent.onnx").string(), cfg);
+    assert(runner.precision() == "fp32");
+    const auto runner_eps = runner.active_execution_providers();
+    assert(!runner_eps.empty() && runner_eps.back() == "CPU");
+    if (mode == "cpu") {
+        assert((runner_eps == std::vector<std::string>{"CPU"}));
+    }
     const std::unordered_map<std::string, std::vector<float>> obs{{"obs", std::vector<float>(12, 0.0f)}};
     auto check_action = [](const std::vector<float>& action, float expected) {
         assert(action.size() == 12);
@@ -42,7 +51,8 @@ int main(int argc, char** argv)
     assert(outputs.at("expert_weights").size() == 4);
     for (float w : outputs.at("expert_weights")) assert(std::abs(w - 0.25f) < 1e-4f);
     const auto providers = Ort::GetAvailableProviders();
-    if (cfg["onnx_tensorrt"].as<bool>() &&
+    const bool expect_tensorrt = mode == "default" || mode == "tensorrt";
+    if (expect_tensorrt &&
         std::find(providers.begin(), providers.end(), "TensorrtExecutionProvider") != providers.end())
     {
         bool cached = false;
@@ -52,7 +62,9 @@ int main(int argc, char** argv)
     }
 
     // A bad warmup must propagate to startup instead of permitting an uncompiled policy switch.
-    isaaclab::OrtRunner bad((dir / "nonfinite.onnx").string());
+    YAML::Node cpu_cfg;
+    cpu_cfg["onnx_tensorrt"] = false;
+    isaaclab::OrtRunner bad((dir / "nonfinite.onnx").string(), cpu_cfg);
     rejected = false;
     try { bad.warmup(); } catch (const std::runtime_error&) { rejected = true; }
     assert(rejected);

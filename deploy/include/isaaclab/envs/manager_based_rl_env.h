@@ -16,11 +16,13 @@
 #include "utils/PolicyHeightMap.h"
 #include <iostream>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <mutex>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <spdlog/spdlog.h>
@@ -277,6 +279,7 @@ public:
 
     void step()
     {
+        const auto step_start = std::chrono::steady_clock::now();
         episode_length += 1;
         robot->update();
         velocity_command_damper_.update(
@@ -301,14 +304,6 @@ public:
         recording_command_valid = false;
         auto obs = observation_manager->compute();
         auto inference_results = alg->forward(obs);
-        if (recording_active && recording_command_valid) {
-            auto experts = robot_automation::MotionRecording::extract_expert_weights(
-                inference_results, recording_expert_names.size());
-            robot_automation::MotionRecording::instance().command(
-                recording_state, episode_length, recording_velocity, recording_source,
-                velocity_command_damper_.boost_level(), step_dt,
-                std::move(experts.weights), experts.selected_id);
-        }
         
         std::vector<float> action;
         if (inference_results.count("actions")) {
@@ -318,6 +313,18 @@ public:
         }
         
         action_manager->process_action(action);
+        const double policy_step_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - step_start).count();
+        if (recording_active && recording_command_valid) {
+            auto experts = robot_automation::MotionRecording::extract_expert_weights(
+                inference_results, recording_expert_names.size());
+            robot_automation::MotionRecording::instance().command(
+                recording_state, episode_length, recording_velocity, recording_source,
+                velocity_command_damper_.boost_level(), step_dt,
+                std::move(experts.weights), experts.selected_id,
+                alg->last_onnx_inference_ms(), policy_step_ms,
+                height_map ? std::optional<bool>(height_map_ready) : std::nullopt);
+        }
         if (policy_logging_enabled)
         {
             std::lock_guard<std::mutex> lock(policy_snapshot_mutex_);

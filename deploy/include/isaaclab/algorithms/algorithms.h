@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <vector>
 
 namespace isaaclab
 {
@@ -31,6 +32,8 @@ public:
     virtual std::map<std::string, std::vector<float>> forward(std::unordered_map<std::string, std::vector<float>> obs) { return {}; }
     virtual std::optional<std::string> model_metadata(const std::string& /*key*/) const { return std::nullopt; }
     virtual std::optional<std::size_t> output_size(const std::string& /*name*/) const { return std::nullopt; }
+    virtual std::vector<std::string> active_execution_providers() const { return {}; }
+    virtual std::string precision() const { return "fp32"; }
     
     std::vector<float> get_action()
     {
@@ -254,6 +257,16 @@ public:
         return it->second;
     }
 
+    std::vector<std::string> active_execution_providers() const override
+    {
+        return active_execution_providers_;
+    }
+
+    std::string precision() const override
+    {
+        return precision_;
+    }
+
     std::vector<float> act(std::unordered_map<std::string, std::vector<float>> obs) override
     {
         auto results = forward(obs);
@@ -333,7 +346,8 @@ public:
 private:
     void configure_providers(const YAML::Node& cfg)
     {
-        const bool enable_tensorrt = cfg["onnx_tensorrt"].as<bool>(false);
+        active_execution_providers_.clear();
+        const bool enable_tensorrt = cfg["onnx_tensorrt"].as<bool>(true);
         const bool enable_cuda = cfg["onnx_cuda"].as<bool>(enable_tensorrt);
         const int device_id = cfg["onnx_cuda_device"].as<int>(0);
         const auto providers = Ort::GetAvailableProviders();
@@ -379,11 +393,16 @@ private:
         }
         if (enable_cuda && !cuda)
             std::cerr << "OrtRunner: requested CUDA could not be enabled for " << model_path_ << std::endl;
+        if (tensorrt) active_execution_providers_.push_back("TensorRT");
+        if (cuda) active_execution_providers_.push_back("CUDA");
+        active_execution_providers_.push_back("CPU");
         std::cout << "OrtRunner: " << model_path_ << " registered execution providers: "
                   << (tensorrt ? "TensorRT > " : "") << (cuda ? "CUDA > " : "") << "CPU" << std::endl;
     }
 
     std::string model_path_;
+    std::vector<std::string> active_execution_providers_;
+    std::string precision_ = "fp32";
     std::unordered_map<std::string, std::vector<float>> recurrent_state_;
     Ort::Env env;
     Ort::SessionOptions session_options;

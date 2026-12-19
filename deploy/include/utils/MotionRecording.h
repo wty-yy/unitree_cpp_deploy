@@ -8,8 +8,10 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -24,6 +26,7 @@ class MotionRecording
 {
 public:
     using Json = nlohmann::json;
+    static constexpr std::size_t kMaxSamples = 2048;
     struct ExpertWeightsSample {
         std::vector<float> weights;
         int selected_id = -1;
@@ -90,6 +93,18 @@ public:
         ++policy_revision_;
     }
 
+    void policy_runtime(const std::string& state, const std::vector<std::string>& providers,
+                        const std::string& precision, bool has_height_map)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = policies_.find(state);
+        if (it == policies_.end()) return;
+        (*it)["execution_providers"] = providers;
+        if (!precision.empty()) (*it)["precision"] = precision;
+        (*it)["has_height_map"] = has_height_map;
+        ++policy_revision_;
+    }
+
     void state(const std::string& state)
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -103,7 +118,10 @@ public:
 
     void command(const std::string& state, std::uint64_t step, const std::array<float, 3>& velocity,
                  const std::string& source, int boost, float step_dt = .02f,
-                 std::vector<float> expert_weights = {}, int selected_expert = -1)
+                 std::vector<float> expert_weights = {}, int selected_expert = -1,
+                 double onnx_inference_ms = std::numeric_limits<double>::quiet_NaN(),
+                 double policy_step_ms = std::numeric_limits<double>::quiet_NaN(),
+                 std::optional<bool> height_map_ready = std::nullopt)
     {
         Sample sample;
         sample.kind = "command";
@@ -115,6 +133,9 @@ public:
         sample.step_dt = step_dt;
         sample.expert_weights = std::move(expert_weights);
         sample.selected_expert = selected_expert;
+        sample.onnx_inference_ms = onnx_inference_ms;
+        sample.policy_step_ms = policy_step_ms;
+        sample.height_map_ready = height_map_ready;
         std::lock_guard<std::mutex> lock(mutex_);
         append(std::move(sample));
     }
@@ -145,8 +166,18 @@ public:
             oldest = samples_.empty() ? sequence_ + 1 : samples_.front().sequence;
             latest = sequence_;
             revision = policy_revision_;
-            for (const auto& sample : samples_)
-                if (sample.sequence > after && samples.size() < 64) samples.push_back(sample);
+            auto it = samples_.begin();
+            if (!samples_.empty() && after >= oldest) {
+                const std::uint64_t diff = after - oldest;
+                const std::size_t offset = diff >= samples_.size()
+                    ? samples_.size()
+                    : static_cast<std::size_t>(diff + 1);
+                it += static_cast<std::ptrdiff_t>(offset);
+                while (it != samples_.begin() && (it - 1)->sequence > after) --it;
+            }
+            for (; it != samples_.end() && samples.size() < 64; ++it) {
+                if (it->sequence > after) samples.push_back(*it);
+            }
         }
         Json rows = Json::array();
         std::uint64_t cursor = after;
@@ -166,6 +197,19 @@ public:
                     if (sample.selected_expert >= 0 &&
                         static_cast<std::size_t>(sample.selected_expert) < sample.expert_weights.size())
                         row["selected_id"] = sample.selected_expert;
+                }
+                if (std::isfinite(sample.onnx_inference_ms) && sample.onnx_inference_ms >= 0.0) {
+                    const double rounded = std::round(sample.onnx_inference_ms * 1000.0) / 1000.0;
+                    if (std::isfinite(rounded))
+                        row["onnx_inference_ms"] = rounded == 0.0 ? 0.0 : rounded;
+                }
+                if (std::isfinite(sample.policy_step_ms) && sample.policy_step_ms >= 0.0) {
+                    const double rounded = std::round(sample.policy_step_ms * 1000.0) / 1000.0;
+                    if (std::isfinite(rounded))
+                        row["policy_step_ms"] = rounded == 0.0 ? 0.0 : rounded;
+                }
+                if (sample.height_map_ready.has_value()) {
+                    row["height_map_ready"] = *sample.height_map_ready;
                 }
             }
             const auto row_bytes = row.dump().size() + 1;
@@ -188,6 +232,9 @@ private:
         int boost = 0;
         int selected_expert = -1;
         float step_dt = .02f;
+        double onnx_inference_ms = std::numeric_limits<double>::quiet_NaN();
+        double policy_step_ms = std::numeric_limits<double>::quiet_NaN();
+        std::optional<bool> height_map_ready;
     };
     static Json file_identity(const std::string& path)
     {
@@ -208,7 +255,7 @@ private:
         sample.timestamp = std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
         samples_.push_back(std::move(sample));
-        if (samples_.size() > 512) samples_.pop_front();
+        if (samples_.size() > kMaxSamples) samples_.pop_front();
     }
     std::mutex mutex_;
     std::deque<Sample> samples_;

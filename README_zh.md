@@ -178,7 +178,7 @@ https://github.com/user-attachments/assets/d27f4d4b-208e-4212-b829-ad835e53c162
 
 | 配置 | 使用方法 |
 |---|---|
-| `velocity_command_damping` | 通过 `vx.speed_points` 和 `vx.time_constants` 平滑纵向指令，通过 `vx.max_acceleration` 和 `vx.max_deceleration` 限制加减速。 |
+| `velocity_command_damping` | 所有 RL 状态默认开启纵向 `vx` 非对称斜坡限速（`vx.max_acceleration: 2.0`，`target > 1.5 m/s`；`vx.max_deceleration: 2.7`，`vx > 1.8 m/s`），无需额外配置；可按状态覆盖或设为 `enabled: false` / `false` 关闭。 |
 | `logging` | 通过 `dt` 设置采样间隔（秒），CSV 文件保存到策略目录的 `logs/` 下。 |
 | `fixed_command` | 设置 `lin_vel_x`、`lin_vel_y`、`ang_vel_z` 和 `duration`（秒），通过 `L2 + Y` 启停预设指令。 |
 | `joint_pos_udp` | 设置接收端的 `host`、`port` 和发送间隔 `dt`（秒），发送 12 个关节的实测位置；接收示例见 [udp_test.py](scripts/udp_test.py)。 |
@@ -207,13 +207,14 @@ logging_options:
   commands: true
   inference_outputs: true
   lowcmd: true
+  sportmodestate: true
   obs_terms: false
   action_q_des: false
 ```
 
 兼容原有 `logging: {enabled: true, dt: 0.02}` 格式。默认采样间隔为策略控制周期，仅在进入该状态后创建日志，再次进入时沿用同一记录。每份记录位于独立的 `{policy_dir}/logs/run_data_<时间戳>/` 目录，包含 CSV、`.metadata.json` 和 `.events.jsonl` 文件；CSV 每行写入后立即刷新。
 
-`onnx_inference_ms` 仅计量 `Ort::Session::Run`，不包含观测计算、输入准备和输出复制。`inference_seq` 标识策略推理次数；日志采样更快时可能重复记录一次推理，更慢时可能跳过部分推理。观测、动作和耗时来自同一策略线程快照。电机字段按 `joint_ids_map` 排序，足端力保持 SDK 足端顺序。温度和 LowCmd 配置仅在变化时写入事件文件。`lowcmd_q` 记录实际发布的 `rt/lowcmd` 消息，同时包含有效性和接收时间差，缺失值为 NaN。`action_q_des` 可额外记录处理后的策略目标。上述设置只作用于所在的 FSM 状态。
+`onnx_inference_ms` 仅计量 `Ort::Session::Run`，不包含观测计算、输入准备和输出复制。`inference_seq` 标识策略推理次数；日志采样更快时可能重复记录一次推理，更慢时可能跳过部分推理。观测、动作和耗时来自同一策略线程快照。电机字段按 `joint_ids_map` 排序，足端力保持 SDK 足端顺序。温度和 LowCmd 配置仅在变化时写入事件文件。`lowcmd_q` 记录实际发布的 `rt/lowcmd` 消息，同时包含有效性和接收时间差，缺失值为 NaN。`sportmodestate`（默认开启）被动订阅 `rt/sportmodestate`，同步记录世界系位置 `base_pos_0..2`（`[x, y, z]`，单位 m）与线速度 `base_vel_0..2`（`[vx, vy, vz]`，单位 m/s）以及有效性（`sportmodestate_valid`）、接收时间差（`sportmodestate_age_ms`）和序号（`sportmodestate_seq`）；在 MuJoCo 中对应 `imu` site 真值轨迹，无消息时（如真机底层模式）自动记为 NaN。`action_q_des` 可额外记录处理后的策略目标。上述设置只作用于所在的 FSM 状态。
 
 ### 仿真日志回放与闭环分析 Skill
 

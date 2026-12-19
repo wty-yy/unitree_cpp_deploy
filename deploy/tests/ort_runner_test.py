@@ -54,6 +54,8 @@ save(directory / "nonfinite.onnx", [helper.make_node("Div", ["obs", "zero"], ["a
      [tensor("obs", [1, 12])], [tensor("actions", [1, 12])],
      [helper.make_tensor("zero", TensorProto.FLOAT, [1], [0.0])])
 
-for backend in ["cpu", "cuda", "tensorrt"]:
+for backend in ["cpu", "cuda", "tensorrt", "default"]:
     # CPU-only ORT must fall back cleanly; GPU ORT exercises provider registration and caching.
+    if backend == "default" and (directory / "trt_cache").exists():
+        shutil.rmtree(directory / "trt_cache")
     subprocess.run([sys.argv[1], str(directory), backend], check=True)

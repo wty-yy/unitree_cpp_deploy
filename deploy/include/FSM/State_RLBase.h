@@ -144,6 +144,7 @@ private:
     bool log_commands_ = true;
     bool log_inference_outputs_ = true;
     bool log_lowcmd_ = true;
+    bool log_sportmodestate_ = true;
     bool logging_metadata_written_ = false;
     std::unique_ptr<Go2LoggingTelemetry> logging_telemetry_;
     nlohmann::json logging_metadata_;

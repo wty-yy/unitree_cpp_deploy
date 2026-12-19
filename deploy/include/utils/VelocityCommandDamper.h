@@ -1,9 +1,14 @@
 // Copyright (c) 2025, Unitree Robotics Co., Ltd.
 // All rights reserved.
 
-// Builds velocity commands from joystick or fixed-command inputs and applies
-// configurable speed-dependent first-order damping and acceleration limits to
-// vx. Lateral and yaw commands remain unfiltered.
+// Builds velocity commands from joystick, external, or fixed-command inputs and
+// applies thresholded asymmetric slew-rate limits to vx. Lateral and yaw
+// commands remain unfiltered.
+//
+// By default, vx damping is enabled with max_acceleration=2.0 m/s^2 (when
+// target > 1.5 m/s) and max_deceleration=2.7 m/s^2 (while vx > 1.8 m/s). Any
+// FSM state may override vx limits or disable damping via
+// velocity_command_damping: false / {enabled: false}.
 //
 // Model commands.base_velocity may define boost1 and boost2 ranges; boost1
 // takes priority. FSM boost1_button/boost2_button accept joystick DSL expressions
@@ -34,6 +39,12 @@ class VelocityCommandDamper
 {
 public:
     using Range = std::array<float, 2>;
+
+    static constexpr bool kDefaultDampingEnabled = true;
+    static constexpr float kDefaultMaxAcceleration = 2.0f;
+    static constexpr float kDefaultAccelerationMinTargetSpeed = 1.5f;
+    static constexpr float kDefaultMaxDeceleration = 2.7f;
+    static constexpr float kDefaultDecelerationMinSpeed = 1.8f;
 
     void configure(
         const YAML::Node& policy_cfg,
@@ -182,49 +193,69 @@ private:
 
     void configure_damping(const YAML::Node& fsm_cfg)
     {
-        enabled_ = false;
-        max_acceleration_ = std::numeric_limits<float>::infinity();
-        max_deceleration_ = std::numeric_limits<float>::infinity();
-        speed_points_.clear();
-        time_constants_.clear();
+        auto disable_damping = [&]() {
+            enabled_ = false;
+            max_acceleration_ = std::numeric_limits<float>::infinity();
+            max_deceleration_ = std::numeric_limits<float>::infinity();
+            acceleration_min_target_speed_ = 0.0f;
+            deceleration_min_speed_ = 0.0f;
+        };
+
+        enabled_ = kDefaultDampingEnabled;
+        max_acceleration_ = kDefaultMaxAcceleration;
+        max_deceleration_ = kDefaultMaxDeceleration;
+        acceleration_min_target_speed_ = kDefaultAccelerationMinTargetSpeed;
+        deceleration_min_speed_ = kDefaultDecelerationMinSpeed;
 
         const auto damping_cfg = fsm_cfg ? fsm_cfg["velocity_command_damping"] : YAML::Node();
-        enabled_ = damping_cfg && damping_cfg["enabled"]
-            ? damping_cfg["enabled"].as<bool>()
-            : false;
-        if (!enabled_) {
-            return;
-        }
+        if (damping_cfg && !damping_cfg.IsNull()) {
+            if (damping_cfg.IsScalar()) {
+                if (!damping_cfg.as<bool>()) {
+                    disable_damping();
+                    return;
+                }
+            } else if (damping_cfg.IsMap()) {
+                enabled_ = damping_cfg["enabled"]
+                    ? damping_cfg["enabled"].as<bool>()
+                    : kDefaultDampingEnabled;
+                if (!enabled_) {
+                    disable_damping();
+                    return;
+                }
 
-        const auto vx_cfg = damping_cfg["vx"];
-        if (!vx_cfg || !vx_cfg["speed_points"] || !vx_cfg["time_constants"]) {
-            throw std::invalid_argument(
-                "velocity_command_damping.vx requires speed_points and time_constants");
-        }
+                const auto vx_cfg = damping_cfg["vx"];
+                if (vx_cfg && !vx_cfg.IsNull()) {
+                    if (!vx_cfg.IsMap()) {
+                        throw std::invalid_argument(
+                            "velocity_command_damping.vx must be a YAML map when specified");
+                    }
+                    if (vx_cfg["speed_points"] || vx_cfg["time_constants"]) {
+                        throw std::invalid_argument(
+                            "velocity_command_damping.vx no longer supports speed_points/time_constants; "
+                            "use max_acceleration/max_deceleration with optional acceleration_min_target_speed/deceleration_min_speed");
+                    }
 
-        const auto speed_points = vx_cfg["speed_points"].as<std::vector<float>>();
-        const auto time_constants = vx_cfg["time_constants"].as<std::vector<float>>();
-        max_acceleration_ = parse_rate_limit(vx_cfg, "max_acceleration");
-        max_deceleration_ = parse_rate_limit(vx_cfg, "max_deceleration");
-        if (speed_points.size() < 2 || speed_points.size() != time_constants.size()) {
-            throw std::invalid_argument(
-                "VelocityCommandDamper requires equally sized speed_points and time_constants with at least two entries");
-        }
+                    max_acceleration_ = parse_rate_limit(vx_cfg, "max_acceleration");
+                    max_deceleration_ = parse_rate_limit(vx_cfg, "max_deceleration");
+                    acceleration_min_target_speed_ = parse_speed_threshold(vx_cfg, "acceleration_min_target_speed");
+                    deceleration_min_speed_ = parse_speed_threshold(vx_cfg, "deceleration_min_speed");
 
-        for (std::size_t i = 0; i < speed_points.size(); ++i) {
-            if (!std::isfinite(speed_points[i]) || speed_points[i] < 0.0f) {
-                throw std::invalid_argument("VelocityCommandDamper speed_points must be finite and non-negative");
+                    if (!std::isfinite(max_acceleration_) && !std::isfinite(max_deceleration_)) {
+                        throw std::invalid_argument(
+                            "velocity_command_damping.vx requires max_acceleration and/or max_deceleration");
+                    }
+                }
+            } else {
+                throw std::invalid_argument(
+                    "velocity_command_damping must be a boolean or YAML map");
             }
-            if (!std::isfinite(time_constants[i]) || time_constants[i] < 0.0f) {
-                throw std::invalid_argument("VelocityCommandDamper time_constants must be finite and non-negative");
-            }
-            if (i > 0 && speed_points[i] <= speed_points[i - 1]) {
-                throw std::invalid_argument("VelocityCommandDamper speed_points must be strictly increasing");
-            }
         }
 
-        speed_points_ = speed_points;
-        time_constants_ = time_constants;
+        spdlog::info(
+            "VelocityCommandDamper enabled: max_accel={} m/s^2 (target>{} m/s), "
+            "max_decel={} m/s^2 (vx>{} m/s)",
+            max_acceleration_, acceleration_min_target_speed_,
+            max_deceleration_, deceleration_min_speed_);
     }
 
     static Range parse_range(const YAML::Node& ranges_cfg, const char* key)
@@ -261,6 +292,19 @@ private:
         return value;
     }
 
+    static float parse_speed_threshold(const YAML::Node& vx_cfg, const char* key)
+    {
+        if (!vx_cfg[key]) {
+            return 0.0f;
+        }
+
+        const float value = vx_cfg[key].as<float>();
+        if (!std::isfinite(value) || value < 0.0f) {
+            throw std::invalid_argument(std::string(key) + " must be finite and non-negative");
+        }
+        return value;
+    }
+
     static float scale_command(float command, const Range& range)
     {
         return command > 0.0f
@@ -282,54 +326,39 @@ private:
             throw std::invalid_argument("VelocityCommandDamper dt must be finite and positive");
         }
 
-        const float reference_speed = std::max(std::fabs(vx_), std::fabs(target));
-        const float time_constant = interpolate_time_constant(reference_speed);
-        float damped_target = target;
-        if (time_constant > 0.0f) {
-            const float alpha = 1.0f - std::exp(-dt / time_constant);
-            damped_target = vx_ + alpha * (target - vx_);
+        float limited_target = target;
+        if (vx_ * limited_target < 0.0f) {
+            limited_target = 0.0f;
         }
 
-        const bool has_rate_limit = std::isfinite(max_acceleration_)
-            || std::isfinite(max_deceleration_);
-        if (has_rate_limit && vx_ * damped_target < 0.0f) {
-            damped_target = 0.0f;
-        }
-
-        const float delta = damped_target - vx_;
+        const float delta = limited_target - vx_;
         const bool decelerating = vx_ * delta < 0.0f;
-        const float rate_limit = decelerating ? max_deceleration_ : max_acceleration_;
-        const float max_delta = rate_limit * dt;
-        vx_ += std::clamp(delta, -max_delta, max_delta);
+        const bool apply_limit = decelerating
+            ? (std::isfinite(max_deceleration_) &&
+               (deceleration_min_speed_ <= 0.0f || vx_ > deceleration_min_speed_))
+            : (std::isfinite(max_acceleration_) &&
+               (acceleration_min_target_speed_ <= 0.0f ||
+                (delta > 0.0f && target > acceleration_min_target_speed_)));
+        if (apply_limit) {
+            const float rate_limit = decelerating ? max_deceleration_ : max_acceleration_;
+            const float max_delta = rate_limit * dt;
+            vx_ += std::clamp(delta, -max_delta, max_delta);
+        } else {
+            vx_ = limited_target;
+        }
         return vx_;
     }
 
-    float interpolate_time_constant(float speed) const
-    {
-        if (speed <= speed_points_.front()) {
-            return time_constants_.front();
-        }
-        if (speed >= speed_points_.back()) {
-            return time_constants_.back();
-        }
-
-        const auto upper = std::upper_bound(speed_points_.begin(), speed_points_.end(), speed);
-        const std::size_t upper_index = std::distance(speed_points_.begin(), upper);
-        const std::size_t lower_index = upper_index - 1;
-        const float span = speed_points_[upper_index] - speed_points_[lower_index];
-        const float ratio = (speed - speed_points_[lower_index]) / span;
-        return time_constants_[lower_index]
-            + ratio * (time_constants_[upper_index] - time_constants_[lower_index]);
-    }
-
     const char* command_source_ = "unavailable";
-    bool enabled_ = false;
+    bool enabled_ = kDefaultDampingEnabled;
     bool has_command_ranges_ = false;
     bool boost2_active_ = false;
     bool boost_active_ = false;
     float vx_ = 0.0f;
-    float max_acceleration_ = std::numeric_limits<float>::infinity();
-    float max_deceleration_ = std::numeric_limits<float>::infinity();
+    float max_acceleration_ = kDefaultMaxAcceleration;
+    float max_deceleration_ = kDefaultMaxDeceleration;
+    float acceleration_min_target_speed_ = kDefaultAccelerationMinTargetSpeed;
+    float deceleration_min_speed_ = kDefaultDecelerationMinSpeed;
     unitree::common::UnitreeJoystick* joystick_ = nullptr;
     std::function<bool(const unitree::common::UnitreeJoystick&)> boost_condition_, boost2_condition_;
     std::array<Range, 3> command_ranges_{};
@@ -338,8 +367,6 @@ private:
     std::vector<float> command_{0.0f, 0.0f, 0.0f};
     std::array<float, 3> external_command_{0.0f, 0.0f, 0.0f};
     bool external_active_ = false;
-    std::vector<float> speed_points_;
-    std::vector<float> time_constants_;
 };
 
 } // namespace utils
